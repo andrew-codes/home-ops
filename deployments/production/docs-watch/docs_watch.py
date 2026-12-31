@@ -10,7 +10,6 @@ so no message carries an answer's body or an exception's text.
 """
 
 import base64
-import contextlib
 import datetime
 import hashlib
 import http.client
@@ -89,30 +88,44 @@ class CutOff(BaseException):
     """Raised by the timer. Not an OSError or an Exception, which the libraries catch on their way to try again."""
 
 
-@contextlib.contextmanager
-def stopped_at(cutoff):
-    """Stops what runs inside at `cutoff`, a time on the monotonic clock that a socket's timeout does not hold a read to,
-    and raises TimeoutError; nothing runs once the cutoff has passed. The read is interrupted where it is, which closes
-    its connection. Needs the main thread and SIGALRM: native Windows has none, and the job runs only on Linux."""
-    left = cutoff - time.monotonic()
-    if left <= 0:
-        raise TimeoutError
-    if not hasattr(signal, "SIGALRM"):
-        yield
-        return
+def read_by(cutoff, read):
+    """What `read` gives, or TimeoutError when `cutoff`, a time on the monotonic clock that a socket's timeout does not
+    hold a read to, comes first. Nothing is sent from then on, and no answer counts that is complete only then. A read
+    still going at the cutoff is interrupted where it is, which closes its connection; a name lookup only once it returns,
+    and nothing is sent after it. Interrupting needs the main thread and SIGALRM: native Windows has none, and the job runs
+    only on Linux."""
 
+    def left():
+        seconds = cutoff - time.monotonic()
+        if seconds <= 0:
+            raise TimeoutError
+        return seconds
+
+    left()
+    answer = interrupted_after(left, read) if hasattr(signal, "SIGALRM") else read()
+    left()
+    return answer
+
+
+def interrupted_after(left, read):
     def expire(signum, frame):
         raise CutOff
 
-    previous = signal.signal(signal.SIGALRM, expire)
-    try:
-        signal.setitimer(signal.ITIMER_REAL, left)
-        yield
-    except CutOff:
-        raise TimeoutError from None
-    finally:
+    def restore():
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, previous)
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    # The timer can fire while it is being cleared, so the handler of CutOff is outside the cleanup, and clears again.
+    try:
+        try:
+            signal.setitimer(signal.ITIMER_REAL, left())
+            return read()
+        finally:
+            restore()
+    except CutOff:
+        restore()
+        raise TimeoutError from None
 
 
 class Confluence:
@@ -166,8 +179,7 @@ class Confluence:
         cutoff = None
         for attempt in range(1, READ_ATTEMPTS + 1):
             try:
-                with contextlib.nullcontext() if cutoff is None else stopped_at(cutoff):
-                    return send()
+                return send() if cutoff is None else read_by(cutoff, send)
             except urllib.error.HTTPError as error:
                 error.close()
                 # A download redirects to a media host, whose refusals are not Confluence's.

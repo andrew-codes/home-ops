@@ -22,6 +22,7 @@ import random
 import signal
 import socket
 import re
+import select
 import sys
 import tempfile
 import threading
@@ -85,6 +86,8 @@ class Site:
         self.drips = {}
         # The pause before a call is answered, in real seconds.
         self.delays = {}
+        # The delayed calls whose caller had closed the connection by the time they would be answered.
+        self.hung_up = []
         self.words = [WORD]
         self.error = f"could not render {ADDRESS}"
         self.accepted = []
@@ -317,7 +320,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if dropped in ("unanswered", "garbled"):
             self.close_connection = True
             return
-        time.sleep(site.delays.get((self.command, url.path), 0))
+        delay = site.delays.get((self.command, url.path), 0)
+        if delay:
+            time.sleep(delay)
+            # A closed connection reads as ready and empty.
+            if select.select([self.connection], [], [], 0)[0] and not self.connection.recv(1, socket.MSG_PEEK):
+                site.hung_up.append(url.path)
         status, answer = site.answer(self.command, url.path, query, json.loads(data) if data else None)
         if isinstance(answer, bytes):
             # A download is a redirect to a media host.
@@ -1621,6 +1629,7 @@ class Watching(Case):
         with self.assertRaises(docs_watch.Unchecked):
             api.call("the download", "GET", path + "?version=1", raw=True)
         time.sleep(2)  # Past the answer the read no longer waits for.
+        self.assertEqual(self.site.hung_up, [path])  # Closed by the read, as this process still runs.
         self.assertEqual(self.site.sent("GET", "/download"), 2)  # Refused, then stopped: none at the media host.
 
     @stops_reads
@@ -1630,6 +1639,45 @@ class Watching(Case):
         self.site.limits = {("GET", path): ["0"]}
         api.get("the read", path)
         self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+
+    def test_an_answer_that_is_complete_only_after_the_cutoff_does_not_count(self):
+        def read():
+            self.clock.now += 2  # A second past the cutoff.
+            return {}
+
+        with self.assertRaises(TimeoutError):
+            docs_watch.read_by(self.clock.now + 1, read)
+
+    @stops_reads
+    def test_nothing_is_sent_when_the_cutoff_passes_while_the_timer_is_set_up(self):
+        set_handler, sent = signal.signal, []
+
+        def stall(number, handler):
+            self.clock.now += 2
+            return set_handler(number, handler)
+
+        with mock.patch.object(signal, "signal", stall), self.assertRaises(TimeoutError):
+            docs_watch.read_by(self.clock.now + 1, lambda: sent.append("read"))
+        self.assertEqual(sent, [])
+
+    @stops_reads
+    def test_a_timer_that_fires_while_it_is_cleared_fails_the_read_as_usual(self):
+        path = "/wiki/rest/api/user/current"
+        api = docs_watch.Confluence(self.environment()["API_BASE"], EMAIL, TOKEN, 330)
+        self.site.limits = {("GET", path): ["0"]}
+        set_timer, fired, before = signal.setitimer, [], signal.getsignal(signal.SIGALRM)
+
+        def fire_first(which, seconds):
+            if not seconds and not fired:
+                fired.append(True)
+                signal.raise_signal(signal.SIGALRM)
+            return set_timer(which, seconds)
+
+        with mock.patch.object(signal, "setitimer", fire_first), self.assertRaises(docs_watch.Unchecked):
+            api.get("the read", path)
+        self.assertTrue(api.refused)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
+        self.assertIs(signal.getsignal(signal.SIGALRM), before)
 
     def test_a_download_the_media_host_refuses_is_not_sent_again(self):
         self.site.add("1", doc(paragraph("Backups.")))
