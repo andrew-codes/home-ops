@@ -166,7 +166,7 @@ class PvePrepareTests(unittest.TestCase):
     def test_prepares_when_the_vm_fits_after_the_resizes(self):
         result = self.run_play()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        # Intent: HOO-1521. The budget includes both running LXC containers and the reserve.
+        # Intent: the selected Windows-dev size fits with both running LXC limits and the reserve.
         self.assertIn("Total 119808 MiB.", result.stdout)
         text = self.snippet().read_text()
         self.assertIn("hostname: firstmate", text)
@@ -227,7 +227,7 @@ class PvePrepareTests(unittest.TestCase):
         self.assertNotIn("k8s-main", result.stdout.split("Running guests:")[1].split("=")[0])
 
     def test_windows_dev_keeps_its_32_gib_in_the_budget(self):
-        # Intent: HOO-543. Counting only this node's guests must still count windows-dev's current 32 GiB.
+        # Intent: the selected Windows-dev maximum stays in the budget when guests on other nodes are excluded.
         # windows-dev 32768 + pihole1 4096 + tailscale 1024 = 37888 MiB; k8s-main on pve-node-2 is excluded.
         self.guests(
             [guest(30000, "windows-dev", 32768), guest(120144, "k8s-main", 65536, node="pve-node-2")] + RESIZED[2:4]
