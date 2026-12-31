@@ -24,7 +24,7 @@
     # Without an answer, also when the connection broke, Proxmox can have begun.
     vm_drive_asked: >-
       {{ vm_drive_given is defined and vm_drive_given is not skipped
-         and (vm_drive_given.stdout | default('{}', true) | from_json).stopped is not defined }}
+         and (vm_drive_given | new_drive_answer).stopped is not defined }}
     # What this play says of itself when it stops.
     vm_drive_done: >-
       {{ 'This run asked Proxmox to make the storage, so a part of it can be there.'
@@ -69,11 +69,11 @@
 
     - name: Refuse unless it is certain which drive that is
       ansible.builtin.assert:
-        that: vm_drive_look.rc == 0
+        that: (vm_drive_look | new_drive_answer).state is defined
         fail_msg: >-
           The new drive cannot get the storage {{ vm_drive_storage }}:
           {{ 'the look at the drive took too long' if vm_drive_look.rc == -14 else
-             (vm_drive_look.stdout | default('{}', true) | from_json).stopped | default('the look at it gave no answer') }}.
+             (vm_drive_look | new_drive_answer).stopped | default('the look at it gave no answer') }}.
           {{ vm_drive_done }}
         quiet: true
       when: not vm_drive_is_there | bool
@@ -81,7 +81,7 @@
     - name: Say what would be made
       ansible.builtin.debug:
         msg: >-
-          Would make the storage {{ vm_drive_storage }} on the whole of {{ (vm_drive_look.stdout | from_json).path }}, for
+          Would make the storage {{ vm_drive_storage }} on the whole of {{ (vm_drive_look | new_drive_answer).path }}, for
           this node alone. {{ vm_drive_done }} Run it with PVE_VM_DRIVE=apply to make it.
       when: not vm_drive_is_there | bool and not vm_drive_apply | bool
 
@@ -90,7 +90,7 @@
     - name: Make the thin pool and its storage
       ansible.builtin.command:
         argv: >-
-          {{ vm_drive_program + ['give', (vm_drive_look.stdout | from_json).state,
+          {{ vm_drive_program + ['give', (vm_drive_look | new_drive_answer).state,
              'pvesh', 'create', '/nodes/' ~ vm_drive_node ~ '/disks/lvmthin', '--device', '{}', '--name', vm_drive_storage,
              '--add_storage', '1'] }}
       register: vm_drive_given
@@ -107,7 +107,7 @@
           {{ answer.stopped | default(answer.said) | default('the program on the node gave no answer') }}. {{ vm_drive_done }}
         quiet: true
       vars:
-        answer: "{{ vm_drive_given.stdout | default('{}', true) | from_json }}"
+        answer: "{{ vm_drive_given | new_drive_answer }}"
       when: vm_drive_given is not skipped
 
     - name: Check the storage
@@ -179,7 +179,7 @@
             success_msg: >-
               PASS  {{ vm_drive_storage }} is an active thin pool for VM disks on the new drive, for this node alone.
           vars:
-            drive: "{{ vm_drive_now.stdout | default('{}', true) | from_json }}"
+            drive: "{{ vm_drive_now | new_drive_answer }}"
             below: >-
               {{ (vm_drive_pool.results[0].stdout | from_json).report[0].pv
                  | selectattr('vg_name', 'equalto', vm_drive_storage) | map(attribute='pv_name') | list }}

@@ -309,6 +309,14 @@ def gpu_check_lines(checks):
     return lines
 
 
+def new_drive_answer(result):
+    """What the program that finds the new drive printed (scripts/bin/home-ops-disk-sync-node.py), or nothing when a part is missing."""
+    try:
+        return json.loads(result.get("stdout") or "{}")
+    except ValueError:
+        return {}
+
+
 REDACTION = "***"
 # A command's error text can run long; the first part holds the cause.
 MAX_ERROR_LENGTH = 600
@@ -379,6 +387,7 @@ class FilterModule:
             "gpu_state_report": gpu_state_report,
             "gpu_checks": gpu_checks,
             "gpu_check_lines": gpu_check_lines,
+            "new_drive_answer": new_drive_answer,
             "redact": redact,
             "ifreload_check_passed": ifreload_check_passed,
         }

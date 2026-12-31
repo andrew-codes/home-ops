@@ -64,7 +64,7 @@ elif words[0] == "python3":
         answer.update(status=done.returncode, said=done.stderr.strip())
     if "killed" in answer:
         os.kill(os.getpid(), answer["killed"])
-    print(json.dumps(answer))
+    print(json.dumps(answer)[:state["answer_ends_at"].get(words[4])])
     sys.exit("stopped" in answer)
 elif words[0] == "pvs":
     print(json.dumps({"report": [{"pv": [{"pv_name": drive, "vg_name": name} for drive, name in state["volume_groups"]]}]}))
@@ -104,6 +104,7 @@ class VmDriveTest(unittest.TestCase):
         """Whether the play passed, what it said, and the calls that are none of the reads."""
         state = {"name": "node-b", "create_fails": False, "made": dict(MADE), "pool": "twi-a-tz--",
                  "measured": LOOK, "give": {}, "which": {"path": PATH}, "made_on": None, "fails_at": None, "breaks_at": None,
+                 "answer_ends_at": {},
                  "volume_groups": [["/dev/nvme1n1p3", "pve"]],
                  "storages": [{"storage": "local", "type": "dir", "path": "/var/lib/vz"},
                               {"storage": "local-lvm", "type": "lvmthin", "vgname": "pve", "thinpool": "data"}]}
@@ -157,11 +158,13 @@ class VmDriveTest(unittest.TestCase):
         elsewhere = "and on no other (the new drive is %s). "
         failed = 'The storage nvme-vm did not pass "%s". '
         stopped = lambda mode, why: lambda state: state.update({mode: {"stopped": why}})
+        cut = lambda mode: lambda state: state.update(answer_ends_at={mode: 20})
         cases = {
             "the drive holds something": (stopped("measured", "the drive is not blank"), [],
                                           "nvme-vm: the drive is not blank. ", nothing),
             "the look did not end in time": (lambda state: state.update(measured={"killed": 14}), [],
                                              "nvme-vm: the look at the drive took too long. ", nothing),
+            "a part of the look's answer is missing": (cut("measured"), [], "gave no answer. ", nothing),
             "the look was killed": (lambda state: state.update(measured={"killed": 9}), [], "gave no answer. ", nothing),
             "the machine is another node": (lambda state: state.update(name="pve-next"), [],
                                             "the name in the 1Password item of the selected node. ", nothing),
@@ -183,6 +186,10 @@ class VmDriveTest(unittest.TestCase):
                                 "nvme-vm: device is already in use. ", asked),
             "the program was killed as Proxmox made it": (lambda state: state.update(give={"killed": 9}), [GIVE, CREATE],
                                                           "nvme-vm: the program on the node gave no answer. ", asked),
+            "a part of the answer is missing after Proxmox made it": (
+                cut("give"), [GIVE, CREATE], "nvme-vm: the program on the node gave no answer. ", asked),
+            "a part of the new drive's path is missing after that": (
+                cut("which"), [GIVE, CREATE], elsewhere % "unknown", asked),
             "Proxmox did not limit the new one": (lambda state: state["made"].pop("nodes"), [GIVE, CREATE], unlike, asked),
             "Proxmox made it on another drive": (lambda state: state.update(made_on="/dev/sda"), [GIVE, CREATE],
                                                  elsewhere % PATH, asked),
