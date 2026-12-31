@@ -1226,28 +1226,41 @@ You need a small Phillips screwdriver, and an M.2 screw in case the board has no
 5. Put the drive in at a slant, press it flat and fasten the screw. Do not force it.
 6. Check that every card still sits firmly in its slot and that every cable is in. Close the computer, connect the power
    and start it.
-7. If it does not start, or is not back on the network after 10 minutes, switch it off, take the new drive out and start it
-   again. Nothing on the node needs that drive yet.
+7. If the node is not back on the network after 10 minutes, do not cut the power: its guests can run without a network.
+   Connect a screen and a keyboard to it.
+   - It shows a login prompt: sign in there, run `poweroff` and wait until the computer is off. Proxmox stops the guests
+     first.
+   - It stopped before a login prompt, so no guest runs: hold the power button until the computer is off.
+
+   Then switch off the power supply, take the new drive out and start the computer again. Nothing on the node needs that drive
+   yet.
 
 When `M2_2` cannot take the drive, the second choice is a card that holds one M.2 drive, in the slot `PCIE1`.
 
 ### Check it, test it, give it its storage
 
+A crew runs steps 1 to 3 as jobs on firstmate, approved from a phone. Only step 4 is Andrew's.
+
 1. The [jobs](../../scripts/bin/home-ops-jobs.md#the-k8s-main-moves-reads) `pve-node-2:drive` and `pve-node-2:board`: the
    node is back, the new drive is healthy and no storage is on it, and it has four lanes at PCIe 3.0.
-2. `k8s-ci` runs again. Send no job to `windows-ci` until its [probe](../../resources/windows-ci/README.md) passes.
+2. `k8s-ci` runs again, and the job [`windows-ci:probe`](../../scripts/bin/home-ops-jobs.md#windows-ci) passes. Until then,
+   send no job to `windows-ci`.
 3. The job [`pve-node-2:disk-sync`](../../scripts/bin/home-ops-jobs.md#the-disk-sync-test-of-pve-node-2): the drive is blank
-   and fast enough. Without `STAGE=OK`, stop here. The drive can stay where it is.
-4. Andrew gives the drive its storage from the MacBook Pro. The storage is an entry that both nodes read, so no job does it:
+   and fast enough. It takes up to half an hour, most of it to read the whole drive. Without `STAGE=OK`, stop here. The
+   drive can stay where it is.
+4. Andrew gives the drive its storage with one command on the MacBook Pro. The storage is an entry that both nodes read, so
+   no job does it:
 
 ```bash
-PVE_NODE=pve-node-2 OP_VAULT=home-ops yarn nx run pve:add-vm-drive --output-style=stream                      # says what it would make, changes nothing
-PVE_NODE=pve-node-2 PVE_VM_DRIVE=apply OP_VAULT=home-ops yarn nx run pve:add-vm-drive --output-style=stream   # makes the storage nvme-vm
+PVE_NODE=pve-node-2 PVE_VM_DRIVE=apply OP_VAULT=home-ops yarn nx run pve:add-vm-drive --output-style=stream
 ```
 
-The command takes the one WD_BLACK SN850X of the node that has no partition, volume or file system, and refuses when none or
-more than one is there. It makes an LVM thin pool over the whole drive and the storage `nvme-vm` for this node alone. It ends
-with `PASS` once Proxmox shows that storage as active. Run again, it changes nothing. No VM moves and nothing restarts.
+The command reads the whole drive again, so keep the MacBook Pro awake for 10 to 20 minutes. It refuses unless this is the
+drive that the test in step 3 measured to its end, and nothing else was written on it. Then it makes an LVM thin pool over the
+whole drive and the storage `nvme-vm` for this node alone. It ends with `PASS` once the storage is an active pool on that
+drive and on no other. Run again, it only checks that. No VM moves and nothing restarts.
+
+Without `PVE_VM_DRIVE=apply` the command only says what it would make. You do not need that run first.
 
 To undo it while no disk is on `nvme-vm`: in Proxmox, open the node, then Disks, LVM-Thin, choose `nvme-vm`, then More,
 Destroy, with both boxes ticked. That erases the drive.
@@ -1514,7 +1527,7 @@ requires takes down every guest on `pve-next` and is done from the console.
 | ------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `test`                               | Python unit tests (`python3 -m unittest`): the NVMe health, trim and storage guard scripts, `gpu-inspect.py`, the playbook filters, `pve-host-network.py`, the per-node profiles, the cluster check against stand-in `pvecm`, `pvesh`, `qm` and `pct`, and the task files run against stand-in commands and a fake sysfs (needs `ansible-playbook`); `jest` for the target scripts (`PVE_NODE`); then the `pve` alert rules with `vmalert-tool` in docker. No host contact. |
 | `test:ci-part-1` to `test:ci-part-4` | Runs one of four CI parts, selected with `yarn nx run pve:test:ci-part-1` through `:ci-part-4`. Together they run the same tests as `test`. New Python test files must be assigned in `scripts/bin/ci-test-parts.py`.                                                                                                                                                                                                                                                       |
-| `lint`                               | `ansible-playbook --syntax-check` against all thirteen playbooks - no host contact, safe to run anytime.                                                                                                                                                                                                                                                                                                                                                                      |
+| `lint`                               | `ansible-playbook --syntax-check` against all thirteen playbooks - no host contact, safe to run anytime.                                                                                                                                                                                                                                                                                                                                                                    |
 | `deploy`                             | Runs the full playbook against pve-next (or with `PVE_NODE` the node of that 1Password item) over SSH, as root, with the password from 1Password only before an operator key logs in. Not from an agent session - see [AGENTS.md](AGENTS.md).                                                                                                                                                                                                                               |
 | `deploy-gpu`                         | Runs only the [GPU passthrough](#7-nvidia-rtx-5080-gpu-passthrough-tasksgpu-passthroughyml) preparation (read-only pre-check, then changes only what differs, never reboots), as root like `deploy`. Not from an agent session.                                                                                                                                                                                                                                             |
 | `verify-gpu`                         | After the reboot `deploy-gpu` asks for: read-only `PASS`/`FAIL` checks that the IOMMU, kernel parameters, `vfio-pci` binding, group isolation and reset method are live. Not from an agent session.                                                                                                                                                                                                                                                                         |
@@ -1522,7 +1535,7 @@ requires takes down every guest on `pve-next` and is done from the console.
 | `deploy-storage`                     | Adds the [storage bridge](#12-storage-bridge-tasksstorage-bridgeyml) over `PVE_STORAGE_NIC` (no default). Reports only unless `PVE_STORAGE_BRIDGE=apply`; needs no cable. Not from an agent session.                                                                                                                                                                                                                                                                        |
 | `verify-storage`                     | Read-only `PASS`/`FAIL` checks of the storage bridge on the selected node (pve-next, or with `PVE_NODE` that node); the link check needs `STORAGE_LINKS_CABLED=confirmed`. Not from an agent session.                                                                                                                                                                                                                                                                       |
 | `verify-node-ready`                  | Read-only: the storage checks above on a node other than pve-next, plus the snippet k8s-main boots with and each port's negotiated speed. Needs `PVE_NODE` and `PVE_STORAGE_NIC`. Not from an agent session.                                                                                                                                                                                                                                                                |
-| `add-vm-drive`                       | Gives the [new drive](#a-drive-for-vm-disks) of a node other than pve-next its storage for VM disks, `nvme-vm`. Reports only unless `PVE_VM_DRIVE=apply`. Not from an agent session: the storage is an entry both nodes read. |
+| `add-vm-drive`                       | Gives the [new drive](#a-drive-for-vm-disks) of a node other than pve-next its storage for VM disks, `nvme-vm`. Reports only unless `PVE_VM_DRIVE=apply`. Not from an agent session: the storage is an entry both nodes read.                                                                                                                                                                                                                                               |
 | `deploy-storage-guard`               | Installs the [storage port guard](#13-storage-port-guard-tasksstorage-guardyml) over `PVE_STORAGE_NIC` (no default) on pve-next only, and nothing else. It refuses a `PVE_NODE` other than pve-next before it reads a host, and a port that is not the Intel I226-V before it writes anything. Ends by printing whether it runs and power saving is off. Not from an agent session.                                                                                         |
 | `deploy-metrics`                     | Points the cluster's metric server (pve-next's, or with `PVE_NODE` a node's while it stands alone) at VictoriaMetrics on k8s-main, as the admin user `andrew` with your SSH key. Run it after k8s-main is up.                                                                                                                                                                                                                                                               |
 | `deploy-observability`               | Runs only the [observability](#10-observability-tasksobservabilityyml-taskslogsyml) tasks against pve-next, or with `PVE_NODE` that node, as the admin user `andrew` with your SSH key. Run it after k8s-main is up. Not from an agent session.                                                                                                                                                                                                                             |

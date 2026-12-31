@@ -3,12 +3,12 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 
 import { defaultNode, resolveNode } from "./node"
-import { runStoragePlaybook } from "./storage-target"
+import { runOnNode } from "./storage-target"
 
 /**
  * Gives the new drive fitted in a node of its own (PVE_NODE, such as pve-node-2) its storage for
  * VM disks. The storage is an entry both nodes of the cluster read, so a person runs this. It
- * reports first and writes only with PVE_VM_DRIVE=apply.
+ * writes only with PVE_VM_DRIVE=apply.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
@@ -20,9 +20,8 @@ const run = async (
     )
   }
   logger.info(`Giving the new drive of ${node.item} its storage`)
-  await runStoragePlaybook(configurationApi, process.env, "vm-drive.yml", {
-    needNic: false,
-    extraVars: { vm_drive_apply: process.env.PVE_VM_DRIVE === "apply" },
+  await runOnNode(configurationApi, node, "vm-drive.yml", {
+    vm_drive_apply: process.env.PVE_VM_DRIVE === "apply",
   })
 }
 

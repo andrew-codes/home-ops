@@ -2,7 +2,8 @@
 # Gives the new drive fitted in a node its storage for VM disks: an LVM thin pool over the whole drive, the type local-lvm
 # has, so a VM's disk moves between the two as it is. The storage is an entry both nodes of the cluster read, and it is
 # limited to this node. Proxmox makes the pool and the entry with one call, and refuses a drive that is in use.
-# Writes only with PVE_VM_DRIVE=apply. See README.md, "A drive for VM disks".
+# Which drive that is, and that it holds nothing but a finished speed test of its own, says the program of that test.
+# Writes only with PVE_VM_DRIVE=apply, and starts no storage either way. See README.md, "A drive for VM disks".
 - name: Give the new drive of the selected node its storage
   hosts: all
   become: false
@@ -10,35 +11,30 @@
   connection: ssh
   remote_user: root
   vars:
-    vm_drive_model: WD_BLACK SN850X
     vm_drive_storage: nvme-vm
+    vm_drive_python: /usr/bin/python3
+    vm_drive_program: "{{ playbook_dir }}/../../../../scripts/bin/home-ops-disk-sync-node.py"
+    # Without these words an LVM report writes on the node (scripts/bin/home-ops-pve-read.py, LVM_READ_ONLY).
+    vm_drive_lvm_read:
+      [--nolocking, --config, devices/hints=none, --devicesfile=]
 
   tasks:
-    - name: Read the node's own name, its drives and the storages of the cluster
+    - name: Read the node's own name and the storages of the cluster
       ansible.builtin.command:
-        argv: "{{ item }}"
-      loop:
-        - [pvesh, get, /cluster/status, --output-format, json]
-        - [lsblk, -J, --tree, -o, "PATH,TYPE,MODEL,FSTYPE,PTTYPE"]
-        - [pvesh, get, /storage, --output-format, json]
+        argv: [pvesh, get, "{{ item }}", --output-format, json]
+      loop: [/cluster/status, /storage]
       register: vm_drive_read
       changed_when: false
       check_mode: false
 
-    - name: Find the new drive and the storage
+    - name: Find the storage among them
       ansible.builtin.set_fact:
         vm_drive_node: >-
           {{ vm_drive_read.results[0].stdout | from_json | selectattr('type', 'equalto', 'node')
              | selectattr('local', 'equalto', 1) | map(attribute='name') | join(' ') }}
-        # Linux numbers NVMe drives in the order it finds them, so the name does not tell which drive is new.
-        vm_drive_found: >-
-          {{ (vm_drive_read.results[1].stdout | from_json).blockdevices
-             | selectattr('path', 'match', '/dev/nvme')
-             | selectattr('model', 'match', vm_drive_model ~ ' ')
-             | rejectattr('children', 'defined') | rejectattr('fstype') | rejectattr('pttype')
-             | map(attribute='path') | list }}
-        vm_drive_entry: >-
-          {{ vm_drive_read.results[2].stdout | from_json | selectattr('storage', 'equalto', vm_drive_storage) | list }}
+        vm_drive_is_there: >-
+          {{ vm_drive_read.results[1].stdout | from_json | selectattr('storage', 'equalto', vm_drive_storage)
+             | length > 0 }}
 
     # The API path of another node's name would make the call run on that node.
     - name: Refuse a machine that is not the selected node
@@ -49,21 +45,35 @@
           item of the selected node. Nothing was changed.
         quiet: true
 
-    - name: Refuse unless one drive alone can be the new one
+    - name: Find the new drive, and read all of it unless it has its storage (that takes 10 to 20 minutes)
+      ansible.builtin.command:
+        argv:
+          - "{{ vm_drive_python }}"
+          - -I
+          - -c
+          - "{{ lookup('ansible.builtin.file', vm_drive_program) }}"
+          - "{{ 'which' if vm_drive_is_there | bool else 'measured' }}"
+      register: vm_drive_look
+      changed_when: false
+      check_mode: false
+      # Ansible would print the whole program.
+      failed_when: false
+
+    - name: Refuse unless it is certain which drive that is
       ansible.builtin.assert:
-        that: vm_drive_found | length == 1
+        that: vm_drive_look.rc == 0
         fail_msg: >-
-          {{ vm_drive_found | length }} empty {{ vm_drive_model }} drives were found, and there has to be one: an NVMe
-          drive with no partition, no volume and no file system. Nothing was changed.
+          The new drive cannot get the storage {{ vm_drive_storage }}:
+          {{ (vm_drive_look.stdout | default('{}', true) | from_json).stopped | default('the look at it gave no answer') }}.
+          Nothing was changed.
         quiet: true
-      when: vm_drive_entry | length == 0
 
     - name: Say what would be made
       ansible.builtin.debug:
         msg: >-
-          Would make the storage {{ vm_drive_storage }} on the whole of {{ vm_drive_found[0] }}, for this node alone.
-          Nothing was changed. Run it with PVE_VM_DRIVE=apply to make it.
-      when: vm_drive_entry | length == 0 and not vm_drive_apply | bool
+          Would make the storage {{ vm_drive_storage }} on the whole of {{ (vm_drive_look.stdout | from_json).path }}, for
+          this node alone. Nothing was changed. Run it with PVE_VM_DRIVE=apply to make it.
+      when: not vm_drive_is_there | bool and not vm_drive_apply | bool
 
     - name: Make the thin pool and its storage
       ansible.builtin.command:
@@ -72,42 +82,72 @@
           - create
           - "/nodes/{{ vm_drive_node }}/disks/lvmthin"
           - --device
-          - "{{ vm_drive_found[0] }}"
+          # Not the path, which goes to whichever drive Linux finds first.
+          - "{{ (vm_drive_look.stdout | from_json).name }}"
           - --name
           - "{{ vm_drive_storage }}"
           - --add_storage
           - "1"
-      when: vm_drive_entry | length == 0 and vm_drive_apply | bool
+      when: not vm_drive_is_there | bool and vm_drive_apply | bool
       changed_when: true
 
-    - name: Read the storage
-      ansible.builtin.command:
-        argv: "{{ item }}"
-      loop:
-        - [pvesh, get, "/storage/{{ vm_drive_storage }}", --output-format, json]
-        - [pvesm, status, --storage, "{{ vm_drive_storage }}"]
-      register: vm_drive_made
-      when: vm_drive_entry | length == 1 or vm_drive_apply | bool
-      changed_when: false
-      check_mode: false
-
-    # A create that stopped half way leaves the entry disabled.
     - name: Check the storage
-      ansible.builtin.assert:
-        that:
-          - entry.type == 'lvmthin'
-          - entry.vgname == vm_drive_storage
-          - entry.thinpool == vm_drive_storage
-          - entry.nodes | default('') == vm_drive_node
-          - not entry.disable | default(0) | int
-          - "'images' in entry.content.split(',')"
-          - vm_drive_made.results[1].stdout is search('(?m)^' ~ vm_drive_storage ~ ' +lvmthin +active ')
-        fail_msg: >-
-          The storage {{ vm_drive_storage }} is not the active thin pool for VM disks of this node alone that this play
-          makes. This run did not change what was there. Look at it in Proxmox: Datacenter, Storage, and the node's Disks,
-          LVM-Thin.
-        success_msg: >-
-          PASS  {{ vm_drive_storage }} is an active thin pool for VM disks, for this node alone.
-      vars:
-        entry: "{{ vm_drive_made.results[0].stdout | from_json }}"
-      when: vm_drive_entry | length == 1 or vm_drive_apply | bool
+      when: vm_drive_is_there | bool or vm_drive_apply | bool
+      block:
+        - name: Read the storage's entry
+          ansible.builtin.command:
+            argv:
+              [
+                pvesh,
+                get,
+                "/storage/{{ vm_drive_storage }}",
+                --output-format,
+                json,
+              ]
+          register: vm_drive_entry
+          changed_when: false
+          check_mode: false
+
+        # A create that stopped half way leaves the entry disabled.
+        - name: Check the entry
+          ansible.builtin.assert:
+            that:
+              - entry.type == 'lvmthin'
+              - entry.vgname == vm_drive_storage
+              - entry.thinpool == vm_drive_storage
+              - entry.nodes | default('') == vm_drive_node
+              - not entry.disable | default(0) | int
+              - "'images' in entry.content.split(',')"
+            fail_msg: >-
+              The storage {{ vm_drive_storage }} is not the entry for VM disks of this node alone that this play makes. This
+              run did not change what was there. Look at it in Proxmox: Datacenter, Storage.
+            quiet: true
+          vars:
+            entry: "{{ vm_drive_entry.stdout | from_json }}"
+
+        # Not `pvesm status`, which starts every storage of the node before it answers for one.
+        - name: Read the pool and the drives below it
+          ansible.builtin.command:
+            argv: "{{ item }}"
+          loop:
+            - "{{ ['pvs'] + vm_drive_lvm_read + ['--reportformat', 'json', '-o', 'pv_name,vg_name'] }}"
+            - "{{ ['lvs'] + vm_drive_lvm_read + ['--noheadings', '-o', 'lv_attr', vm_drive_storage ~ '/' ~ vm_drive_storage] }}"
+          register: vm_drive_pool
+          changed_when: false
+          check_mode: false
+
+        - name: Check the pool and the drives below it
+          ansible.builtin.assert:
+            that:
+              - below == [(vm_drive_look.stdout | from_json).path]
+              # A thin pool that is active, in lvs's letters.
+              - vm_drive_pool.results[1].stdout is match(' *twi.a')
+            fail_msg: >-
+              The storage {{ vm_drive_storage }} is not an active thin pool on the whole of the new drive and on no other. This
+              run did not change what was there. Look at it in Proxmox: the node's Disks, LVM-Thin.
+            success_msg: >-
+              PASS  {{ vm_drive_storage }} is an active thin pool for VM disks on the new drive, for this node alone.
+          vars:
+            below: >-
+              {{ (vm_drive_pool.results[0].stdout | from_json).report[0].pv
+                 | selectattr('vg_name', 'equalto', vm_drive_storage) | map(attribute='pv_name') | list }}

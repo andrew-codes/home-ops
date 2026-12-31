@@ -327,11 +327,23 @@ describe("add-vm-drive", () => {
     await addVmDrive(configuration())
     const [playbook, hosts, vars] = run.mock.calls[0]
     expect(playbook).toMatch(/vm-drive\.yml$/)
-    expect(hosts).toEqual(["192.0.2.6"])
+    expect(hosts).toEqual([secondNode])
     expect(vars).toMatchObject({
       vm_drive_apply: apply,
       pve_node_name: "node-b",
     })
+  })
+
+  // Review of HOO-1558: a setting of the storage bridge can neither stop this play nor reach it.
+  it("needs nothing of the storage bridge", async () => {
+    process.env.PVE_NODE = "pve-node-2"
+    process.env.PVE_STORAGE_NIC = "no interface name"
+    process.env.PVE_STORAGE_BRIDGE = "apply"
+    await addVmDrive(configuration())
+    const [, , vars] = run.mock.calls[0]
+    expect(Object.keys(vars ?? {})).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/^pve_(storage|links)_/)]),
+    )
   })
 
   it.each([undefined, "pve-next"])(
