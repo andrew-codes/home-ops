@@ -78,6 +78,12 @@ by="admin"
 [ -z "${UNREAL_TOOLS_ROOT:-}" ] || by="root"
 record() { echo "$by: $name $*" >> "$S/calls"; }
 need() { [ "$by" = "$1" ] || { echo "$name: must be run as $1" >&2; exit 77; }; }
+# A program that clang builds prints what its source gives to puts.
+build() { # clang -o <program> <source>
+  [ "$1 ${2:-}" = "clang -o" ] || return 0
+  printf '#!/bin/sh\necho "%s"\n' "$(sed -n 's/.*puts("\([^"]*\)").*/\1/p' "$4")" > "$3"
+  chmod 755 "$3"
+}
 done_for() { [ "$(cat "$S/$1" 2>/dev/null)" = "$2" ]; }
 if [ -e "$S/stop-at" ] && [[ "$name $*" == "$(cat "$S/stop-at")"* ]]; then
   record "$*"
@@ -131,17 +137,14 @@ case "$name $*" in
     record --switch "$(case "$2" in *Xcode.app*) echo Xcode ;; *) echo CommandLineTools ;; esac)"
     echo "$2" > "$S/selected" ;;
   # The tools of the command line tools need no license. Xcode's refuse until the license of that Xcode is accepted.
-  # DEVELOPER_DIR comes before the selected folder. A program that clang builds prints what its source gives to puts.
+  # DEVELOPER_DIR comes before the selected folder.
   "xcrun "*)
     selected="${DEVELOPER_DIR:-$(cat "$S/selected")}"
     app="${selected%/Contents/Developer}"
     if [ "$app" = "$selected" ]; then
       [ -d "$selected" ] || { echo "xcrun: error: invalid active developer path ($selected)" >&2; exit 1; }
       [ "$1" != --sdk ] || { echo 'xcrun: error: unable to find utility "metal", not a developer tool or in PATH' >&2; exit 72; }
-      [ "$1 ${2:-}" != "clang -o" ] || {
-        printf '#!/bin/sh\necho "%s"\n' "$(sed -n 's/.*puts("\([^"]*\)").*/\1/p' "$4")" > "$3"
-        chmod 755 "$3"
-      }
+      build "$@"
       exit 0
     fi
     version="$(version_of "$app")" || exit 1
@@ -149,7 +152,7 @@ case "$name $*" in
       echo "You have not agreed to the Xcode license agreements. Please run 'sudo xcodebuild -license'" >&2
       exit 69
     }
-    [ "$1" = --sdk ] || exit 0
+    [ "$1" = --sdk ] || { build "$@"; exit 0; }
     [ "$2 $3 $4 $6" = "macosx metal -c -o" ] && grep -q '^kernel void' "$5" || exit 64
     done_for metal "$version" || {
       echo "error: cannot execute tool 'metal' due to missing Metal Toolchain; use: xcodebuild -downloadComponent MetalToolchain" >&2
