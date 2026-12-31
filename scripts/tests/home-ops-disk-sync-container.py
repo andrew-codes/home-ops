@@ -823,15 +823,20 @@ class DiskSync(SentToTheNode):
         self.assertEqual(ask("give", state, "true"), (0, {"status": 0, "said": ""}))
         # Linux puts what waits in the node's memory on the drive when the last file is closed, and so not when a program that
         # writes on it closes its file while this one has the drive open.
-        with open(NEW, "r+b", buffering=0) as writer, in_this_process():
+        with open(NEW, "r+b", buffering=0) as writer, in_this_process() as opened:
             hold = NODE.hold
 
             def then_the_writer_closes(*given):
                 files = hold(*given)
                 writer.close()
                 return files
+
+            def create(words, **_):
+                opened.pop(0)  # The program closed the first of its two files before this.
+                return subprocess.CompletedProcess(words, 0, "")
             os.pwrite(writer.fileno(), b"somebody's file", PLACE + 40 * MIB)
-            with mock.patch.object(NODE, "hold", then_the_writer_closes), self.assertRaisesRegex(NODE.Stopped, gone):
+            with mock.patch.object(NODE, "hold", then_the_writer_closes), (
+                    mock.patch.object(NODE.subprocess, "run", create)), self.assertRaisesRegex(NODE.Stopped, gone):
                 NODE.give(state, *command)
         self.assertFalse(ran.exists())
 
