@@ -652,6 +652,12 @@ class DiskSync(SentToTheNode):
             with mock.patch.object(NODE.subprocess, "run", create):
                 self.assertEqual(NODE.give(state, "create", "{}")["said"], "another drive was fitted: False")
             self.assertEqual([os.pread(one.fileno(), 8, 512) for one in (self.drive.bytes, other)], [label, bytes(8)])
+        # The command goes on when only the program is killed.
+        self.drive.write(512, bytes(8))
+        state = ask("measured")[1]["state"]
+        self.assertEqual(ask("give", state, "/bin/sh", "-c", 'kill -KILL "$PPID"; sleep 3'), (-signal.SIGKILL, {}))
+        self.assertTrue(self.drive.holders())
+        self.assertGone()
 
     def test_a_drive_in_use_is_not_written(self):
         busy = "the drive is in use"

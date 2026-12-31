@@ -295,11 +295,11 @@ def give(seen, *command):
     if state(wwid, writes(direct)) != seen:
         raise Stopped('this is not the drive that was read or something wrote on it since')
     path = os.readlink('/proc/self/fd/%d' % direct)
-    # The command needs the drive for itself. The other file stays open until the command has ended: as long as anything has
-    # a drive open, Linux gives its path and its number to no other one.
+    # The command needs the drive for itself. It gets the other file, which so stays open until it has ended, also when this
+    # process is killed: as long as anything has a drive open, Linux gives its path and its number to no other one.
     os.close(file)
     done = subprocess.run([path if word == '{}' else word for word in command], stdin=subprocess.DEVNULL,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, pass_fds=[direct])
     return {'status': done.returncode, 'said': done.stdout.strip()}
 
 
