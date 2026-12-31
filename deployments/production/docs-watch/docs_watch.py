@@ -89,8 +89,6 @@ def answer_by(cutoff, read):
     """What `read` gives, or TimeoutError when it has not by `cutoff`, a time on the monotonic clock that a socket's
     timeout does not hold it to. Nothing is read once the cutoff has passed. A read given up goes on in its thread until
     the process ends, so only a read may come here."""
-    if time.monotonic() >= cutoff:
-        raise TimeoutError
     done = queue.Queue()
 
     def work():
