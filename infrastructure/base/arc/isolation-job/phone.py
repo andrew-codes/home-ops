@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import sys
 import tempfile
 import time
@@ -71,11 +72,15 @@ def main():
         os.dup2(log.fileno(), 2)
     kept = unconfirmed(STATE)
     for handle in kept:
+        # The log repeats a name only in the shape `runner.run` writes: anything else could be an address or a secret.
         try:
             record = json.loads(handle.read_text())
-            pod = 'pod %s in namespace %s' % (record['name'], record['namespace'])
+            name = record['name']
+            if record != {'name': name, 'namespace': 'arc-runners'} or not re.fullmatch('ci-isolation-[0-9a-f]{16}', name):
+                raise ValueError()
+            pod = 'pod %s in namespace arc-runners' % name
         except (OSError, ValueError, KeyError, TypeError):
-            pod = 'which names no pod'
+            pod = 'which is not one this job writes'
         print('No check starts while this cleanup record is kept: %s, %s.' % (handle, pod), file=sys.stderr)
     if kept:
         return 1

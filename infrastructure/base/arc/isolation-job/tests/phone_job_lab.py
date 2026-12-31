@@ -196,6 +196,29 @@ class Checks(unittest.TestCase):
                     self.assertIn('failed while loading the router fields', said)
                 self.assertEqual({handle: handle.read_text() for handle in state.glob('*/evidence/pod-cleanup.json')}, records)
 
+    # The rule: a record the job did not write stops the run too, and the log repeats nothing from it.
+    def test_a_record_the_job_did_not_write_is_refused_without_repeating_it(self):
+        state = self.path / 'state'
+        phone = 'import pathlib, sys; sys.path.insert(0, sys.argv[1]); import phone; ' \
+                'phone.STATE = pathlib.Path(sys.argv[2]); sys.exit(phone.main())'
+        name = 'ci-isolation-0123456789abcdef'
+        def record(**changes):
+            return json.dumps(dict({'name': name, 'namespace': 'arc-runners'}, **changes))
+        wrong = [record(name='standin-sentinel'), record(namespace='standin-sentinel'), record(note='standin-sentinel'),
+                 record(name=name + '\nstandin-sentinel'), record(name=['standin-sentinel']),
+                 json.dumps(['standin-sentinel']), '{"name": "standin-sentinel"', json.dumps({'name': 'standin-sentinel'})]
+        for text in wrong:
+            with self.subTest(record=text):
+                shutil.rmtree(state, True)
+                handle = state / '0/evidence/pod-cleanup.json'
+                handle.parent.mkdir(parents=True)
+                handle.write_text(text)
+                p = subprocess.run([sys.executable, '-B', '-c', phone, str(ROOT / 'infrastructure/base/arc/isolation-job'), str(state)], env=dict(self.env, PATH='/nowhere'), capture_output=True, timeout=20)
+                self.assertEqual(p.returncode, 1)
+                [log] = state.glob('*/job.log')
+                self.assertEqual(log.read_text(), 'No check starts while this cleanup record is kept: %s, which is not one this job writes.\n' % handle)
+                self.assertEqual(handle.read_text(), text)
+
     def test_phone_job_and_readonly_ssh_controls(self):
         p = self.run_case()
         self.assertEqual(p.returncode, 0, p.stdout.decode(errors='replace'))
