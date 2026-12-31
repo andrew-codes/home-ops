@@ -1,9 +1,9 @@
 #!/usr/bin/python3 -I
-"""The job pve-node-2:disk-sync (home-ops-jobs.md): whether the drive under pve-node-2's VM disks completes small
-synced writes fast enough for etcd, before k8s-main moves there.
+"""The job pve-node-2:disk-sync (home-ops-jobs.md): whether the new drive fitted in pve-node-2 for VM disks completes
+small synced writes fast enough for etcd, before the drive gets its storage and k8s-main moves there.
 
-It signs in to pve-node-2 alone. It sends the reads of home-ops-pve-read.py that tell which drive holds the VM disks,
-then home-ops-disk-sync-node.py, which writes one nameless file on that drive. The figures and the verdict stay on this
+It signs in to pve-node-2 alone and sends it one program, home-ops-disk-sync-node.py. That finds the new drive, reads all
+of it, and writes only when it holds nothing but the mark of an earlier test. The figures and the verdict stay on this
 computer, since a job that changes something returns only its receipt. The job succeeds only on a pass."""
 from importlib.util import module_from_spec, spec_from_file_location
 import json
@@ -33,13 +33,14 @@ def load(path):
 READ, ON_NODE = load(BIN / 'home-ops-pve-read.py'), load(PROGRAM)
 
 NODE = 'pve-node-2'
-# Proxmox's own storage for files. The VM disks are volumes of an LVM pool, which holds no files.
-FILE_STORAGE = 'local'
 # The account's home as the system records it: the job's HOME goes with the run.
 STATE = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/state/home-ops/disk-sync'
-# Of each of the two parts, and of the whole test on the node. The rest is for the first fill of the load's area and the
-# last writes of a slow drive. This computer waits MARGIN longer, for the sign-in and the answer.
-SECONDS, LIMIT, MARGIN = 60, 180, 15
+# Of each of the two parts, and of both with the last writes of a slow drive.
+SECONDS, LIMIT = 60, 180
+# Of the look at the whole drive before them. The launcher gives no job of this kind more than 30 minutes in all.
+LOOK = ON_NODE.LOOK_LIMIT
+# This computer waits this much longer than the node, for the sign-in and the answer.
+MARGIN = 15
 # The test ends itself after this long without a sign of this job, which gives one every second.
 SILENT = 15
 # Near the most any guest of the node wrote over five minutes in the week before this was set, 61 MB/s.
@@ -60,22 +61,10 @@ class Unproven(Exception):
     """The test has no result, so nothing shows that the drive is fast enough."""
 
 
-def folder_on_the_vm_drive():
-    """The folder of the file storage and the number of its block device, once it is certain that one drive alone is
-    under it and under the VM disks. The number is from the same read as the drive, so a device that takes over the name
-    later is not taken for it."""
-    vm_storage = READ.play_setting(READ.MOVE_PLAY, 'disk_storage')
-    _, drives_of, numbers, storages, devices = READ.storage_map(NODE, (FILE_STORAGE, vm_storage))
-    files, disks = (READ.drives(devices.get(name, [None]), drives_of) for name in (FILE_STORAGE, vm_storage))
-    if None in files or len(files) != 1 or files != disks or storages[FILE_STORAGE]['type'] != 'dir':
-        raise Unproven(f'{FILE_STORAGE} and {vm_storage} are not on one and the same drive of {NODE}')
-    return storages[FILE_STORAGE]['path'], numbers[devices[FILE_STORAGE][0]]
-
-
-def run_test(folder, number):
+def run_test():
     """What the program on the node answered: its exit status and what it printed."""
-    words = ['/usr/bin/python3', '-I', '-c', PROGRAM.read_text(), folder, number,
-             *map(str, (SECONDS, LOAD_MIB_PER_SECOND, LIMIT, SILENT))]
+    words = ['/usr/bin/python3', '-I', '-c', PROGRAM.read_text(), 'measure',
+             *map(str, (SECONDS, LOAD_MIB_PER_SECOND, LOOK, LIMIT, SILENT))]
     # The program ends when its stdin closes or stays silent. This process alone holds the writing end, so that happens
     # when the job ends in any way, also when it is killed and ssh is not. It holds the reading end too, so that a write
     # never fails because ssh has just ended.
@@ -83,7 +72,7 @@ def run_test(folder, number):
     with subprocess.Popen([*READ.sign_in(NODE), ' '.join(shlex.quote(word) for word in words)], stdin=stdin,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as running:
         try:
-            for _ in range(LIMIT + MARGIN):
+            for _ in range(LOOK + LIMIT + MARGIN):
                 os.write(held, b'.')
                 try:
                     printed, _ = running.communicate(timeout=1)
@@ -148,15 +137,14 @@ def judge(answer):
 def test():
     """The lines to keep, and whether the drive passed."""
     try:
-        figures, stops = judge(read_answer(*run_test(*folder_on_the_vm_drive())))
-    except (KeyError, ValueError, OSError, Unproven, READ.Refused, READ.Unread, subprocess.TimeoutExpired) as error:
-        # The other types' text can carry what a node or a tool said.
-        why = str(error) if isinstance(error, (Unproven, READ.Refused, READ.Unread)) else type(error).__name__
+        figures, stops = judge(read_answer(*run_test()))
+    except (KeyError, ValueError, OSError, Unproven) as error:
+        # The other types' text can carry a setting of the job's, such as the node's address.
+        why = str(error) if isinstance(error, Unproven) else type(error).__name__
         return [f'FAIL  do not move k8s-main: nothing shows that etcd can run on {NODE}. {why}'], False
     if stops:
         return figures + [f'FAIL  do not move k8s-main: {stop}' for stop in stops], False
-    return figures + [f'PASS  the drive under the VM disks of {NODE} was fast enough for etcd in these '
-                      f'{2 * SECONDS} seconds'], True
+    return figures + [f'PASS  the new drive of {NODE} was fast enough for etcd in these {2 * SECONDS} seconds'], True
 
 
 def main():

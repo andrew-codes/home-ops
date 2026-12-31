@@ -15,6 +15,7 @@
           "ansible-playbook --syntax-check src/deploy/storage-verify.yml </dev/null",
           "ansible-playbook --syntax-check src/deploy/storage-probe.yml </dev/null",
           "ansible-playbook --syntax-check src/deploy/storage-guard.yml </dev/null",
+          "ansible-playbook --syntax-check src/deploy/vm-drive.yml </dev/null",
           "ansible-playbook --syntax-check src/deploy/metrics.yml </dev/null",
           "ansible-playbook --syntax-check src/deploy/observability.yml </dev/null",
           "ansible-playbook --syntax-check src/deploy/guest-observability.yml </dev/null",
@@ -89,6 +90,13 @@
       "executor": "@ha/nx-executors:invoke",
       "options": {
         "module": "scripts/verify-node-ready.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "add-vm-drive": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/add-vm-drive.ts",
         "cwd": "{projectRoot}"
       }
     },

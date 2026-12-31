@@ -308,15 +308,40 @@ Windows in its own workflow.
 
 ## The disk sync test of pve-node-2
 
-`pve-node-2:disk-sync` shows whether the drive under the VM disks of `pve-node-2` completes small synced writes fast
-enough for `etcd`. Run it before the restart in the [move](../../resources/k8s/README.md#moving-the-vm-to-pve-node-2).
-If it does not end with `OK`, do not start the move.
+`pve-node-2:disk-sync` shows whether the new drive in `pve-node-2` completes small synced writes fast enough for `etcd`.
+Run it once the drive is [fitted](../../apps/pve/README.md#a-drive-for-vm-disks) and before the drive gets its storage. If
+it does not end with `OK`, do not move `k8s-main`.
 
-[`home-ops-disk-sync.py`](home-ops-disk-sync.py) signs in to `pve-node-2` alone. It first reads which drive holds
-`local-lvm`, the storage of the VM disks. It stops when `local`, the storage for files, is not on that same drive, or
-when either one is spread over several drives. It asks about no other storage. Then it runs
-[`home-ops-disk-sync-node.py`](home-ops-disk-sync-node.py) there, which writes 2300 bytes and calls `fdatasync` 50 times
-a second. The first minute has no load. The second minute has a load of 64 MiB a second beside it.
+[`home-ops-disk-sync.py`](home-ops-disk-sync.py) signs in to `pve-node-2` alone and runs
+[`home-ops-disk-sync-node.py`](home-ops-disk-sync-node.py) there. That program writes nothing unless all of this holds:
+
+- Exactly one NVMe drive says that it is a `WD_BLACK SN850X` of 2 TB. Linux gives a path such as `/dev/nvme1n1` to whichever
+  drive it finds first, so the program opens the drive by its lasting identity and asks for its model and identity again
+  once it has it.
+- No file system, LVM or RAID uses the drive or a partition of it. The kernel refuses the test otherwise, and refuses those
+  the drive until the test ends.
+- The drive has no partition.
+- Each byte of the drive is a zero. Only the mark that a whole test of this same drive leaves can be there too.
+- Nothing wrote on the drive while the program read it. The kernel counts the writes on each drive.
+
+So it does not write over data that was on the drive when it read it. A drive that was erased in a way that does not leave
+zeros counts as not blank, and the test then writes nothing. The program reads all 2 TB to know this, which takes about 10 to
+20 minutes.
+
+[`pve:add-vm-drive`](../../apps/pve/README.md#a-drive-for-vm-disks) makes the same check before it gives the drive its
+storage, and also asks for the mark of a whole test. Right before Proxmox makes the storage, it asks once more that this is
+the same drive and that nothing wrote on it since. A drive that was taken out and put back, or a node that restarted, stops it
+too, because the kernel then counts the writes from zero again.
+
+**Nobody else may use the drive during the test or while it gets its storage.** Nothing blocks another program that starts to
+write on it then, and neither the test nor the command notices a write after its last check. A test also fills its 80 MiB
+with zeros at its end, so anything that another program wrote there during the test is erased.
+
+Then the program writes 2300 bytes and calls `fdatasync` 50 times a second. Each of these is one sync, with one flush of the
+drive. The first minute has no load. The second minute has a load of 64 MiB a second beside it.
+
+The figures leave out what the file system of a VM adds. It can flush its own journal after a sync of `etcd`'s log: on Linux
+6.8, `ext4` did so for 56 of 100 syncs of this size. So a result close to a limit is a weaker sign than one far below it.
 
 The move stops on any of these results. The limits were set before the drive was measured:
 
@@ -332,12 +357,20 @@ A sync counts from the moment it was due, so a stall also counts against the syn
 to its pace: by the program's clock, each write of 1 MiB comes at least 1/64 second after the one before it. What a slow
 write holds up is left out.
 
-This is a changing job, because it writes on the node. It writes one file of 78 MiB at most, and only when 5 GiB is
-free. The program on the node ends after three minutes at the latest. It ends at once when the job is killed or the
-connection is cut, and after 15 seconds when the network goes silent. The file never has a name, so the kernel removes
-it when the program ends. One case takes longer: when the drive stops answering, a write can hang inside the kernel, and
-the program and its file then stay until the drive answers or the node restarts. The job writes to no VM disk and
-changes no setting.
+This is a changing job, because it writes on the node. It writes within 80 MiB of the new drive alone, and changes no
+setting. At its end it fills that place with zeros again and leaves only its mark of 4 KiB. The mark says that a test of this
+drive came to its end on the node. It does not say that the drive passed, or that the job got the result: the connection can
+break in the moment that the mark is written. So a result counts only when the job itself received it, and the drive passed
+only when the receipt of the last run says `STAGE=OK`.
+
+The program ends when the look at the drive takes more than 25 minutes, and three minutes after that look at the latest. It
+also stops when the job is killed or the connection is cut, and after 15 seconds when the network goes silent. It then has 5
+seconds to fill the place with zeros, and leaves no mark unless it was already writing it. One case takes longer: when the
+drive stops answering, a write can hang inside the kernel, and the program then stays until the drive answers or the node
+restarts.
+
+A test cannot clear the place when it reaches its limit of three minutes, when it is killed on the node or when the power
+fails. What it wrote then stays, and the drive counts as not blank.
 
 A changing job returns only its receipt. The figures and the verdict are on firstmate, in a new file for each run in
 `~/.local/state/home-ops/disk-sync`. The name of the file starts with the time of the run in UTC. Read the receipt
@@ -351,14 +384,16 @@ first:
   node at that time, then run the job again.
 - `STAGE=JOB`, and the file of this run says `nothing shows that etcd can run`, is empty or is not there: there are no
   figures. Do not move. Fix the reason, then run the job again.
+- That file gives the reason `the drive is not blank`: this run wrote nothing. An earlier test that could not clear its place
+  can be the cause, or data. Only Andrew decides whether the drive is erased again.
 - Any other `STAGE`: the job did not start or did not end by itself, so there is no result. Do not move. An older file
   there is from an earlier run, so do not read it as this one's result.
 
 Do not run it while a CI machine on `pve-node-2` is being created or reset. The two would slow each other down.
 
-The test covers two minutes. It does not show a stall that comes once a day or with the weekly trim. It writes to the
-file system of the node, so it also does not include what the thin pool and a VM's virtual disk add. After the move,
-`EtcdSlowFsync` watches the real syncs.
+The test covers two minutes. It does not show a stall that comes once a day or with the weekly trim. It writes to the drive
+itself, so it also does not include what the thin pool and a VM's virtual disk add. After the move, `EtcdSlowFsync` watches
+the real syncs.
 
 ## Run a job
 
