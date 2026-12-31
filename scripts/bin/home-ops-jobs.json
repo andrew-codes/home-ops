@@ -1002,14 +1002,16 @@
     "files": {
       "known_hosts": {
         "host": "op://home-ops/truenas/ip",
-        "hostKey": "op://home-ops/truenas-firstmate-ssh/host-key"
+        "hostKey": "op://home-ops/truenas/ssh-host-key",
+        "olderHostKey": "op://home-ops/truenas-firstmate-ssh/host-key"
       },
       "identity": {
         "publicKey": "op://home-ops/truenas-firstmate-ssh/public key"
       },
       "pbs_known_hosts": {
         "host": "op://home-ops/pbs/ip",
-        "hostKey": "op://home-ops/pbs-firstmate-ssh/host-key"
+        "hostKey": "op://home-ops/pbs/ssh-host-key",
+        "olderHostKey": "op://home-ops/pbs-firstmate-ssh/host-key"
       },
       "pbs_identity": {
         "publicKey": "op://home-ops/pbs-firstmate-ssh/public key"

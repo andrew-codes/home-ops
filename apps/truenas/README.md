@@ -210,7 +210,7 @@ env -u OP_SERVICE_ACCOUNT_TOKEN OP_VAULT=<vault-name> \
 In order, it:
 
 1. stops if `truenas/b2-bucket` names another bucket than `vars/cloudsync.yml`;
-2. sends a signing request with `andrew-mbp/public-key`, so 1Password shows its prompt, then reads the NAS over SSH with that key alone and a host that `known_hosts` already names. It stops unless every cloud sync task in the vars uses the credential on the NAS, and everything that uses the credential uploads to the bucket;
+2. sends a signing request with `andrew-mbp/public-key`, so 1Password shows its prompt, then reads the NAS over SSH with that key alone, only when the NAS presents its saved host key (`truenas/ssh-host-key`, or the older `truenas-firstmate-ssh/host-key` while that field is absent or empty; see [Home Ops jobs](../../scripts/bin/home-ops-jobs.md)). The write is held to the same key. It stops unless every cloud sync task in the vars uses the credential on the NAS, and everything that uses the credential uploads to the bucket;
 3. picks the key's name, which ends in random characters, prints it, and writes it to `truenas/b2-key-new-name`. It creates no key unless `op` reports success and the item reads back with the name, so an item that takes no write costs no key. That field, and the version it adds to the item's history, stay even when no key follows;
 4. creates the key;
 5. proves it with rclone, with none of your `RCLONE_*` settings, in a throwaway `_key-trial-*` folder: two syncs that change, remove and re-date files, the folder's contents and modification time checked, the removed file hidden with its version kept, and an attempt to delete a version refused for the key's rights. It removes the folder's files with the admin key;

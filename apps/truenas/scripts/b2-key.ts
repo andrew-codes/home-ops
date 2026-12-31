@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { savedHost, withHostKeyPin } from "@ha/ssh-public-keys"
 import { spawnSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import fs from "node:fs"
@@ -54,16 +55,12 @@ def tasks(method):
             for t in call(method)]
 print(json.dumps({"keyId": credential["provider"]["account"], "credential": credential["id"],
                   "syncs": tasks("cloudsync.query"), "backups": tasks("cloud_backup.query")}))'`
-// For reading and writing alike: the signed-for login alone, no configuration
-// that could add another, and only a host that known_hosts already names.
-// runPlaybook turns host key checking off, which the play's variables undo.
+// For reading and writing alike: the signed-for login alone, and no
+// configuration that could add another. The saved host key is pinned ahead of
+// these, by runPlaybook for the write.
 const sshOptions = [
   "-F",
   "none",
-  "-o",
-  "StrictHostKeyChecking=yes",
-  "-o",
-  "UpdateHostKeys=no",
   "-o",
   "IdentityAgent=SSH_AUTH_SOCK",
   "-o",
@@ -280,8 +277,9 @@ const nasAccess = async (
   ports: Ports,
   configurationApi: ConfigurationApi<Configuration>,
   user: string,
-  host: string,
+  address: string,
 ) => {
+  const host = await savedHost(configurationApi, "truenas", address)
   let publicKey: string
   try {
     publicKey = await configurationApi.get("andrew-mbp/public-key")
@@ -314,15 +312,28 @@ const nasAccess = async (
   return {
     read: (): Promise<NasState> =>
       login((file) =>
-        parsed(
-          "The NAS",
-          must(
-            ports.run,
-            "Reading the NAS's credential and tasks",
-            "ssh",
-            [...sshOptions, "-i", file, `${user}@${host}`, nasStateCommand],
-            { env },
-          ),
+        withHostKeyPin(
+          [host],
+          async ({ sshArgs }) =>
+            parsed(
+              "The NAS",
+              must(
+                ports.run,
+                "Reading the NAS's credential and tasks",
+                "ssh",
+                [
+                  ...sshArgs,
+                  ...sshOptions,
+                  "-i",
+                  file,
+                  `${user}@${host.address}`,
+                  nasStateCommand,
+                ],
+                { env },
+              ),
+            ),
+          // The read's own sign-in is pinned, so no question goes before it.
+          { user, skip: true },
         ),
       ),
     apply: (key: Key): Promise<void> =>
@@ -338,7 +349,6 @@ const nasAccess = async (
             [host],
             {
               ansible_user: user,
-              ansible_host_key_checking: true,
               ansible_ssh_args: sshOptions.join(" "),
             },
             file,

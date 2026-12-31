@@ -11,6 +11,8 @@ import os from "node:os"
 import path from "node:path"
 import { parse } from "yaml"
 
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
+
 const info = jest.fn()
 jest.mock("@ha/logger", () => ({ logger: { info } }))
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
@@ -481,6 +483,7 @@ const command = (w: World, over: Partial<Ports> = {}) =>
   run(
     {
       get: async (name: string) => {
+        if (name === "truenas/ssh-host-key") return standInHostKey("truenas")
         if (name !== "andrew-mbp/public-key") throw new Error(`no ${name}`)
         return "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA"
       },
@@ -1301,6 +1304,9 @@ test("the signing request goes first, and a refused one starts no ssh", async ()
   const signing = w.commands.findIndex((c) => c.line.startsWith("ssh-keygen "))
   expect(signing).toBeGreaterThan(-1)
   expect(signing).toBeLessThan(first)
+  // A read trusts the saved host key alone, not what the account's files name.
+  expect(w.commands[first].line).toContain("UserKnownHostsFile=")
+  expect(w.commands[first].line).toContain("GlobalKnownHostsFile=/dev/null")
 
   const refused = Object.assign(world(), { signingRefused: true })
   applied.length = 0
@@ -1357,7 +1363,13 @@ esac
         .readFileSync(path.join(dir, "ssh.log"), "utf8")
         .trim()
         .split("\n")
-      for (const line of lines) {
+      // runPlaybook first asks for the host key, offering no credential.
+      const signIns = lines.filter(
+        (line) => !line.includes("PreferredAuthentications=none"),
+      )
+      expect(signIns.length).toBeGreaterThan(0)
+      for (const line of signIns) {
+        expect(line).toContain("UserKnownHostsFile=")
         expect(line).toContain("StrictHostKeyChecking=yes")
         expect(line).not.toContain("StrictHostKeyChecking=no")
         expect(line).toContain("-F none")

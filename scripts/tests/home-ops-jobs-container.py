@@ -716,6 +716,27 @@ class Jobs(WindowsCiJobs, Harness):
                                   ("HOME_OPS_B2_TERRAFORM_KEY_ID", "terraform-state", "key-id")):
             self.assertEqual(child["env"][name], home[item][field])
 
+    # HOO-1363: "The rebuild saves it, and the next deploy goes on". The key-ID job reads the NAS and the backup server,
+    # whose older host key copies nothing can edit.
+    def test_requested_the_key_id_job_pins_each_machine_to_the_key_a_rebuild_saved(self):
+        rebuilt = {machine: key_pair(machine + "-rebuilt")[1] for machine in ("truenas", "pbs")}
+        for case, own in (("the keys a rebuild saved", rebuilt), ("no key in either machine's own item", {})):
+            with self.subTest(case):
+                def change(data):
+                    for machine in ("truenas", "pbs"):
+                        data["vaults"]["home-ops"][machine].pop("ssh-host-key", None)
+                        if machine in own:
+                            data["vaults"]["home-ops"][machine]["ssh-host-key"] = own[machine]
+
+                home = self.reset(change)["vaults"]["home-ops"]
+                code, receipt = self.run_job("truenas:b2-key-ids", *self.inputs("truenas:b2-key-ids"))
+                self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+                [child] = self.seen()
+                for machine, name in (("truenas", "HOME_OPS_CHECK_KNOWN_HOSTS"), ("pbs", "HOME_OPS_PBS_KNOWN_HOSTS")):
+                    trusted = own.get(machine, home[machine + "-firstmate-ssh"]["host-key"])
+                    self.assertEqual(child["files"][name].split(),
+                                     [home[machine]["ip"], *trusted.split()[:2]])
+
     # HOO-1145: the move's reads on the Proxmox nodes sign in with firstmate's key, each node only to its saved host
     # key.
     def test_requested_a_node_read_job_gets_each_nodes_address_and_host_key(self):
