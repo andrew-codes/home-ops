@@ -92,7 +92,7 @@ from the machines the CI network's policies name (apps/unifi README). Do
    before the join blocks the join.
 2. Before the first `provision`, make sure that the nightly PBS job is set as the operator checklist says. The
    operator runs `OP_VAULT=home-ops yarn nx run pve:deploy`. Then read the job back on pve-next:
-   `sudo pvesh get /cluster/backup/daily-pbs --output-format json` must match the expected value in the operator checklist kept in the Home Ops private space.
+   `sudo pvesh get /cluster/backup/daily-pbs --output-format json` must match the expected result that the operator checklist keeps in the Home Ops private space.
 3. Before the first `provision`, the operator applies the CI network (`unifi:ci-apply`), and
    `unifi:ci-verify` passes. Follow the [CI network run order](../../apps/unifi/README.md#ci-network).
    Without the network, the VM cannot install its guest agent, and `provision` times out after it made

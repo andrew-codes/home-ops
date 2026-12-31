@@ -558,7 +558,7 @@ stated that the account was created read-only; write access was not tested.
 These jobs take [`resources/windows-ci`](../../resources/windows-ci/README.md) from a provisioned VM to a
 proven one. No job does what comes before them. In Andrew's Terminal, first do steps 1 to 3 of the
 [run order](../../resources/windows-ci/README.md#run-order): the CI network, then `pve:deploy` and its
-read-back of the nightly backup job against the operator checklist, then the product key. `provision` changes things
+read-back of the nightly backup job against the expected result kept in the Home Ops private space, then the product key. `provision` changes things
 through `pve-next`, so it stays there too, as do two steps after it:
 
 1. `OP_VAULT=home-ops yarn nx run resource-windows-ci:provision --diskStorage=<storage>`.

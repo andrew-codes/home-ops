@@ -575,13 +575,13 @@ Creates the daily backup to PBS of the guests the job selects, and the notificat
 failures. All of it is cluster-wide state kept with `pvesh`, checked first and changed
 only when it differs, so a second run changes nothing.
 
-| Object  | Id                     | Setting                                                                                                                    |
-| ------- | ---------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| Job     | `daily-pbs`            | schedule `21:00` daily, selection mode all guests less `backup_exclude_vmids`, mode `snapshot`, enabled, storage `pbs-nas` |
-| Target  | `backup-failures-mail` | a `sendmail` target that mails your address (`src/deploy/vars/pve-next.yml`)                                               |
-| Matcher | `backup-failures`      | field `type` is `vzdump` and severity is `error`, sent to `backup-failures-mail`                                           |
+| Object  | Id                     | Setting                                                                                                                 |
+| ------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| Job     | `daily-pbs`            | schedule `21:00` daily, selection mode all guests less the excluded guests, mode `snapshot`, enabled, storage `pbs-nas` |
+| Target  | `backup-failures-mail` | a `sendmail` target that mails your address (`src/deploy/vars/pve-next.yml`)                                            |
+| Matcher | `backup-failures`      | field `type` is `vzdump` and severity is `error`, sent to `backup-failures-mail`                                        |
 
-The list is `backup_exclude_vmids` in the pve-next variables, and the job on the host changes at the next `deploy` of pve-next.
+The job on the host changes at the next `deploy` of pve-next.
 
 The job uses the Proxmox notification system (`notification-mode notification-system`),
 so the matcher decides who hears about it.
