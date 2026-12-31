@@ -29,6 +29,7 @@ if 'create' in args:
     if failure != 'lost-ack':
         (state / 'ci-pod').touch()
     (state / 'ci-agent').write_text(pod['spec']['containers'][0]['command'][-1])
+    (state / 'ci-deadline').write_text(str(pod['spec'].get('activeDeadlineSeconds')))
     sys.exit(1 if failure in {'pod-create', 'lost-ack'} else 0)
 if 'wait' in args:
     if failure in {'interrupt', 'terminate'}:
@@ -50,5 +51,7 @@ if 'delete' in args:
     if failure == 'cleanup':
         sys.exit(1)
     (state / 'ci-pod').unlink(missing_ok=True)
+    with (state / 'ci-deleted').open('a') as deleted:
+        deleted.write(args[args.index('pod') + 1] + '\n')
     sys.exit(0)
 sys.exit(1)

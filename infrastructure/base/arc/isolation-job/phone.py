@@ -26,7 +26,8 @@ STATE = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/state/home-ops/ci-isola
 
 
 def unconfirmed(state):
-    """The cleanup handles earlier runs left: each names a probe pod that may still exist."""
+    """The cleanup handles earlier runs left: each names a probe pod that may still exist.
+    The launcher runs one changing job at a time, so none of them belongs to a running check."""
     return sorted(state.glob('*/evidence/pod-cleanup.json'))
 
 
@@ -60,9 +61,6 @@ def kubeconfig(address, agentsock, identity, known_hosts):
 def main():
     os.umask(0o077)
     STATE.mkdir(parents=True, exist_ok=True)
-    if unconfirmed(STATE):
-        print('An earlier run left its runner pod cleanup unconfirmed; no new run starts.', file=sys.stderr)
-        return 1
     folder = Path(tempfile.mkdtemp(prefix=time.strftime('%Y%m%dT%H%M%SZ-', time.gmtime()), dir=STATE))
     evidence = folder / 'evidence'
     evidence.mkdir()
@@ -78,7 +76,10 @@ def main():
                   for name, reference in FIELDS.items()}
         job.step('reading the CI kubeconfig')
         kubeconfig(job.ci_address(), agentsock, *host)
-    except job.Stop as error:
+        job.step('removing the probe pod an earlier run left')
+        for handle in unconfirmed(STATE):
+            job.runner.settle(job.KUBECTL, str(job.CI_CONFIG), handle)
+    except (job.Stop, job.runner.Unproven) as error:
         job.failure(str(error))
         return 1
     except Exception:

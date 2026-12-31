@@ -26,25 +26,24 @@ else. The job then builds the list. Every address on it but the storage one must
 job, or the run stops and names the target. That computer is not on the storage network, so only `k8s-main`'s
 controls show that the storage target answers.
 
-The job creates one temporary CI runner-template pod, transfers the private inventory through its standard input and removes the pod after the observation. It then uses the production node's SSH key for a control before, the CI host's key for the host probe, and the production node's key for a control after. The controls must reach every target, including the NAS storage port. The host must reach the public target. The existing verifier requires the same inventory and a 15-minute bracket. A missing control or a failed check is unproven.
+The job creates one temporary CI runner-template pod, transfers the private inventory through its standard input and removes the pod after the observation. The pod carries a deadline, so it does not run on if the job is gone. It then uses the production node's SSH key for a control before, the CI host's key for the host probe, and the production node's key for a control after. The controls must reach every target, including the NAS storage port. The host must reach the public target. The existing verifier requires the same inventory and a 15-minute bracket. A missing control or a failed check is unproven.
 
 `resource-windows-ci:probe` also uses [`control_agent.py`](control_agent.py), for the storage target's controls alone. [`set-up-firstmate-keys`](../../../../scripts/bin/set-up-firstmate-keys) installs it on `k8s-main`, with the probe and the target in it, as the one command of that account's key, and [`storage_control.py`](storage_control.py) calls it.
 
 The control and host commands embed the checked-in probe in their fixed command text; their input cannot supply executable code. They use memory-backed files on their respective Linux hosts and leave no inventory or probe file on those hosts. The job keeps address-free observation records and a verification transcript in the run's evidence folder. It records a private pod cleanup handle before creation and removes it only after acknowledged creation and confirmed deletion. If creation or deletion is uncertain, it reports cleanup as unconfirmed and retains the handle for recovery. The launcher owns cleanup of the private SSH agent and its keys. The job's outer limit is 25 minutes; individual operations have shorter limits, and the verifier keeps the 15-minute control window.
 
-While any run's `evidence/pod-cleanup.json` remains, no new run starts: it ends with `STAGE=JOB` and makes no folder. The handle names the pod and its namespace, and an agent on firstmate reads that name out for the operator. A failed create acknowledgement can leave a pod after an earlier delete returned not found, so keep the handle until the pod has been checked.
+A lost connection or a killed job can leave the probe pod behind, with its handle. The pod's deadline, 5 minutes after it starts, has the cluster stop it; the pod itself stays until it is deleted. The next run first deletes the pod each kept handle names and then removes that handle. If a deletion fails, the run ends with `STAGE=JOB`, keeps the handle and makes no new pod. Until a run or an operator has confirmed the pod gone, leave `C4_RUNNER_LINUX` as it is.
 
-To recover, the operator uses the CI cluster's kubeconfig that `resource-k8s-ci:deploy` [writes on the MacBook Pro](../../../../resources/k8s-ci/README.md#run-order), from the repository there; an agent does not run these:
+An operator can also delete it, with the CI cluster's kubeconfig that `resource-k8s-ci:deploy` [writes on the MacBook Pro](../../../../resources/k8s-ci/README.md#run-order), from the repository there; an agent does not run this:
 
 ```sh
-kubectl --kubeconfig resources/k8s/._secrets/ci/.kube/config -n arc-runners get pod <name>
 kubectl --kubeconfig resources/k8s/._secrets/ci/.kube/config -n arc-runners delete pod <name> --ignore-not-found
 ```
 
-Once `get pod` answers not found, the operator says so and approves removing the handle. An agent on firstmate then removes that run's `evidence/pod-cleanup.json`, the one that names this pod, and nothing else.
+The handle stays on firstmate until the next run, which finds the pod gone and removes it.
 
 The CI-host check captures its own TCP probes on their common interface. A target is blocked only when its probe is seen leaving, no response shows it was reached, the capture reports no drops, and a public control is seen in both directions before and after. An XDP attachment, missing capture or unreadable check leaves isolation unproven. Runner-pod observations are separate.
 
 ## Rehearsal
 
-Run `bash infrastructure/base/arc/isolation-job/tests/rehearse.sh` from the repository. The test runs the job in a network-isolated container with disposable command stand-ins. It checks the success path, SSH and pod failures, both controls, pod cleanup and the refusal to start while a cleanup handle remains. Run `scripts/tests/home-ops-ci-isolation-journey.sh` when the job, its entry or the launcher changes: it runs the entry with the real launcher, systemd, Nx and OpenSSH. The existing `ci-probe.test.ts` exercises the actual probe against disposable TCP endpoints and a firewall. Neither rehearsal contacts the live router, cluster or hosts.
+Run `bash infrastructure/base/arc/isolation-job/tests/rehearse.sh` from the repository. The test runs the job in a network-isolated container with disposable command stand-ins. It checks the success path, SSH and pod failures, both controls, the pod's deadline and cleanup, and that no check starts until every earlier pod is deleted. Run `scripts/tests/home-ops-ci-isolation-journey.sh` when the job, its entry or the launcher changes: it runs the entry with the real launcher, systemd, Nx and OpenSSH. The existing `ci-probe.test.ts` exercises the actual probe against disposable TCP endpoints and a firewall. Neither rehearsal contacts the live router, cluster or hosts.

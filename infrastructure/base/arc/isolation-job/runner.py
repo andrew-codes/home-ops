@@ -11,11 +11,31 @@ import uuid
 class Unproven(Exception):
     pass
 
+# Seconds. The cluster stops the pod at its deadline even when the job that would
+# delete it is gone: the longest the job waits for it and talks to it, and 30 more.
+READY_WAIT = 120
+ATTACH_WAIT = 150
+DEADLINE = READY_WAIT + ATTACH_WAIT + 30
+
 def capture(argv, data=None, timeout=20):
     try:
         return subprocess.run(argv, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, check=False)
     except (OSError, subprocess.TimeoutExpired):
         raise Unproven('Runner pod operation failed') from None
+
+def client(kubectl, config):
+    return [kubectl, '--kubeconfig', config, '--namespace', 'arc-runners']
+
+def remove(base, podname):
+    """Deletes one probe pod and returns once the cluster no longer has it."""
+    result = capture(base + ['delete', 'pod', podname, '--ignore-not-found=true', '--wait=true', '--timeout=60s'], timeout=70)
+    if result.returncode:
+        raise Unproven('Runner pod cleanup is unconfirmed')
+
+def settle(kubectl, config, handle):
+    """Removes the pod an earlier run's handle names, then the handle."""
+    remove(client(kubectl, config), json.loads(handle.read_text())['name'])
+    handle.unlink()
 
 def template(base, root):
     manifest = pathlib.Path(root) / 'infrastructure/base/arc/helm-release-runner-set.yaml'
@@ -34,7 +54,7 @@ def template(base, root):
 def run(kubectl, config, root, agent, inventory, probe, evidence):
     if not os.path.isabs(kubectl) or not os.path.isabs(config):
         raise Unproven('Runner connection is incomplete')
-    base = [kubectl, '--kubeconfig', config, '--namespace', 'arc-runners']
+    base = client(kubectl, config)
     expected = template(base, root)
     fetched = capture(base + ['get', 'helmrelease', 'control4-drivers-linux', '-o', 'json'])
     try:
@@ -46,6 +66,7 @@ def run(kubectl, config, root, agent, inventory, probe, evidence):
     runner = spec['containers'][0]
     runner['command'] = ['python3', '-u', '-c', pathlib.Path(agent).read_text()]
     runner['stdin'] = True
+    spec['activeDeadlineSeconds'] = DEADLINE
     runner.pop('args', None)
     podname = 'ci-isolation-' + uuid.uuid4().hex[:16]
     pod = {'apiVersion': 'v1', 'kind': 'Pod', 'metadata': {'name': podname, 'namespace': 'arc-runners'}, 'spec': spec}
@@ -64,11 +85,11 @@ def run(kubectl, config, root, agent, inventory, probe, evidence):
         if response.returncode:
             raise Unproven('Runner probe pod creation failed')
         confirmed = True
-        response = capture(base + ['wait', '--for=condition=Ready', 'pod/' + podname, '--timeout=120s'], timeout=130)
+        response = capture(base + ['wait', '--for=condition=Ready', 'pod/' + podname, '--timeout=%ds' % READY_WAIT], timeout=READY_WAIT + 10)
         if response.returncode:
             raise Unproven('Runner probe pod did not become ready')
         packet = {'probe': base64.b64encode(probe).decode(), 'inventory': base64.b64encode(inventory).decode()}
-        response = capture(base + ['attach', '-i', '-q', 'pod/' + podname], json.dumps(packet).encode() + b'\n', timeout=150)
+        response = capture(base + ['attach', '-i', '-q', 'pod/' + podname], json.dumps(packet).encode() + b'\n', timeout=ATTACH_WAIT)
         if response.returncode or len(response.stdout) > 1024 * 1024:
             raise Unproven('Runner probe did not pass')
         try:
@@ -83,8 +104,8 @@ def run(kubectl, config, root, agent, inventory, probe, evidence):
     finally:
         if made:
             try:
-                cleanup = capture(base + ['delete', 'pod', podname, '--ignore-not-found=true', '--wait=true', '--timeout=60s'], timeout=70)
-                if cleanup.returncode or not confirmed:
+                remove(base, podname)
+                if not confirmed:
                     raise Unproven('Runner pod cleanup is unconfirmed')
                 handle.unlink()
             except BaseException:

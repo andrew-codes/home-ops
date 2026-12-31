@@ -162,36 +162,55 @@ class Checks(unittest.TestCase):
             observations = [(before, 'open'), (key, 'timeout'), (after, 'open')]
             self.assertEqual(module.verdict(observations, cap.sent, cap.reached, True), 'unproven')
 
-    # HOO-1198: "private evidence kept when pod cleanup is uncertain", and the runbook's rule that no other attempt
-    # starts until that pod is checked. Every mix of up to three earlier runs, each with or without its handle.
-    def test_no_run_starts_while_an_earlier_cleanup_is_unconfirmed(self):
+    # The rule: no check starts while a pod an earlier run made may still exist. Each kept handle's pod is deleted by
+    # name first, and a handle goes only with its pod. Every mix of up to three earlier runs, each with or without its
+    # handle, with the deletion working or failing.
+    def test_no_check_starts_until_every_earlier_pod_is_deleted(self):
         # A state folder of this test's own: the account's holds real cleanup handles.
         state = self.path / 'state'
-        phone = 'import pathlib, sys; sys.path.insert(0, sys.argv[1]); import phone; ' \
-                'phone.STATE = pathlib.Path(sys.argv[2]); sys.exit(phone.main())'
+        # The vault, the SSH login and the check itself are left out: what runs is the order between the handles and
+        # the check, with the job's own deletion.
+        phone = '''
+import pathlib, sys
+sys.path.insert(0, sys.argv[1])
+import phone
+phone.STATE = pathlib.Path(sys.argv[2])
+phone.kubeconfig = lambda *given: None
+phone.job.ci_address = lambda: 'unused'
+phone.job.invoke = lambda *given, **more: b'unused'
+phone.job.main = lambda *given: pathlib.Path(sys.argv[3]).touch() or 0
+sys.exit(phone.main())
+'''
+        names = ('HOME_OPS_CI_PIN_FILE', 'HOME_OPS_CONTROL_IDENTITY', 'HOME_OPS_CONTROL_KNOWN_HOSTS', 'HOME_OPS_HOST_IDENTITY', 'HOME_OPS_HOST_KNOWN_HOSTS')
         cases = [case for size in range(4) for case in itertools.product((False, True), repeat=size)]
         self.assertEqual(len(cases), 15)
-        for case in cases:
-            with self.subTest(case=case):
+        for case, fail in itertools.product(cases, (None, 'cleanup')):
+            with self.subTest(case=case, fail=fail):
                 shutil.rmtree(state, True)
+                checked, deleted = self.path / 'checked', self.path / 'ci-deleted'
+                checked.unlink(missing_ok=True)
+                deleted.unlink(missing_ok=True)
+                handles, pods = [], []
                 for number, held in enumerate(case):
                     evidence = state / str(number) / 'evidence'
                     evidence.mkdir(parents=True)
                     if held:
-                        (evidence / 'pod-cleanup.json').write_text('{}')
-                # With no op on PATH, a run that starts stops at its first field.
-                p = subprocess.run([sys.executable, '-B', '-c', phone, str(ROOT / 'infrastructure/base/arc/isolation-job'), str(state)], env=dict(self.env, PATH='/nowhere', HOME_OPS_HOST_IDENTITY='x', HOME_OPS_HOST_KNOWN_HOSTS='x'), capture_output=True, timeout=20)
-                self.assertEqual(p.returncode, 1)
-                if not any(case):
-                    [log] = state.glob('*/job.log')
-                    self.assertIn('failed while loading the router fields', log.read_text())
-                self.assertEqual(len(list(state.iterdir())) if state.exists() else 0, len(case) + (not any(case)))
-                self.assertEqual(sum((state / str(number) / 'evidence/pod-cleanup.json').exists() for number in range(len(case))), sum(case))
+                        handles.append(evidence / 'pod-cleanup.json')
+                        pods.append('ci-isolation-%016x' % number)
+                        handles[-1].write_text(json.dumps({'name': pods[-1], 'namespace': 'arc-runners'}))
+                env = dict(self.env, **dict.fromkeys(names, 'unused'), **({'FAIL': fail} if fail else {}))
+                p = subprocess.run([sys.executable, '-B', '-c', phone, str(ROOT / 'infrastructure/base/arc/isolation-job'), str(state), str(checked)], env=env, capture_output=True, timeout=20)
+                stopped = bool(pods) and fail == 'cleanup'
+                self.assertEqual((p.returncode, checked.exists()), (1, False) if stopped else (0, True))
+                self.assertEqual(deleted.read_text().split() if deleted.exists() else [], [] if stopped else pods)
+                self.assertEqual([handle.exists() for handle in handles], [stopped] * len(handles))
 
     def test_phone_job_and_readonly_ssh_controls(self):
         p = self.run_case()
         self.assertEqual(p.returncode, 0, p.stdout.decode(errors='replace'))
         self.assertIn('driver and pre-socket receive filtering remain unproven', p.stdout.decode())
+        # A pod whose job is gone is stopped by the cluster: after the 120 s wait for it, the 150 s attach and 30 more.
+        self.assertEqual((self.path / 'ci-deadline').read_text(), '300')
         log = (self.path / 'log').read_text().splitlines()
         self.assertLess(log.index('router'), log.index('ssh-control-before'))
         self.assertLess(log.index('ssh-control-before'), log.index('ssh-host'))
