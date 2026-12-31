@@ -311,6 +311,20 @@ const devtoolsGate = (
   return {}
 }
 
+/** `--xcodeXip=<path>`: the Xcode archive on the Mac, which a deploy opens only while the Mac lacks that Xcode. */
+const xcodeArchive = (
+  options?: Record<string, unknown>,
+): Record<string, string> => {
+  const file = options?.xcodeXip
+  if (file === undefined) return {}
+  if (typeof file !== "string" || !/^\/[A-Za-z0-9._/-]+\.xip$/.test(file)) {
+    throw new Error(
+      "xcodeXip must be the full path on the Mac of an .xip file, with only letters, digits, - . _ and / in it.",
+    )
+  }
+  return { xcode_xip: file }
+}
+
 export {
   assertAccountName,
   assertIpv4,
@@ -319,5 +333,6 @@ export {
   readKeys,
   tailnetJoined,
   withHost,
+  xcodeArchive,
 }
 export type { Host }

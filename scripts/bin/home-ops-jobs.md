@@ -445,6 +445,7 @@ the next `deploy` puts the same signed build back.
 | `truenas:b2-restore`                         | no               | yes          |                                                                                       | yes        |
 | `mac-mini:deploy-crew-tools`                 | yes              | yes          |                                                                                       | no         |
 | `mac-mini:deploy-crew-signing`               | yes              | yes          |                                                                                       | no         |
+| `mac-mini:deploy-unreal-tools`               | yes              | yes          | the full path on the Mac of Xcode's `.xip` (required)                                 | no         |
 | `ci:network-isolation`                       | yes              | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | no         |
 | `ci:router-fields`                           | no               | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | yes        |
 | `mac-mini:verify`                            | no               | yes          |                                                                                       | yes        |
@@ -483,6 +484,10 @@ the copy of the task's output that Nx writes there is left empty.
 Mac mini, and never makes a key. It stops before reaching the Mac when the item's private key is not the half of its
 saved public key. Its receipt says whether crew signing was `already in place`, was `changed`, or kept the key and `changed` its Git settings
 ([Mac mini README](../../apps/mac-mini/README.md#crew-commit-signing)).
+
+When `mac-mini:deploy-unreal-tools` stops, a `NOTE=Stopped at - ` line names the step. It downloads Xcode's Metal
+toolchain from Apple when that is missing. [The Mac mini README](../../apps/mac-mini/README.md#tools-for-unreal-engine)
+says what it installs and when it reads the `.xip`.
 
 `ci:network-isolation` changes only the CI cluster, where it makes one probe pod and removes it. It keeps its
 results on firstmate, since a changing job returns only its receipt

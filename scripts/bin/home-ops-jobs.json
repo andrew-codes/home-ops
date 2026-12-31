@@ -286,6 +286,40 @@
       "op://home-ops/mac-mini-firstmate-ssh/private key?ssh-format=openssh"
     ]
   },
+  "mac-mini:deploy-unreal-tools": {
+    "changes": true,
+    "firstmate": true,
+    "timeoutSeconds": 1800,
+    "target": "mac-mini:deploy-part",
+    "args": ["--part=unreal-tools"],
+    "input": {
+      "pattern": "/[A-Za-z0-9._/-]+\\.xip",
+      "option": "xcodeXip"
+    },
+    "notes": true,
+    "tools": ["ansible-playbook"],
+    "reads": [
+      "op://home-ops/mac-mini/ip",
+      "op://home-ops/mac-mini/username",
+      "op://home-ops/mac-mini-firstmate-ssh/public key"
+    ],
+    "env": {
+      "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
+      "HOME_OPS_IDENTITY": "{file:identity}"
+    },
+    "files": {
+      "known_hosts": {
+        "host": "op://home-ops/mac-mini/ip",
+        "hostKey": "op://home-ops/mac-mini-firstmate-ssh/host-key"
+      },
+      "identity": {
+        "publicKey": "op://home-ops/mac-mini-firstmate-ssh/public key"
+      }
+    },
+    "sshKeys": [
+      "op://home-ops/mac-mini-firstmate-ssh/private key?ssh-format=openssh"
+    ]
+  },
   "mac-mini:verify": {
     "changes": false,
     "firstmate": true,

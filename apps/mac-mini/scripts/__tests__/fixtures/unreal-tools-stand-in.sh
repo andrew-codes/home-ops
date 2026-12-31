@@ -1,0 +1,134 @@
+#!/bin/bash
+# Stands in for Homebrew, sudo and the macOS programs that the unreal-tools tasks run, so the real tasks and the real
+# checks of vars/main.yml run without a Mac. Every program is a link to this script, which acts by the name it was
+# called by, on the state in $UNREAL_TOOLS_STAND_IN:
+#   selected, license, first-launch, metal   the selected developer folder, and the Xcode version each was done for
+#   applications                             a link to the folder that stands for /Applications
+#   calls                                    each command that changes the Mac or opens an archive, and who ran it
+#   stop-at                                  the start of a command line that fails here; with a file `hang`, it hangs
+#
+#   setup <root> [xcode=<version>] [license] [first-launch] [selected] [metal] [epic]   a Mac in that state
+#   archive <file> <apple|developer|unsigned> <app> <version>                           an .xip archive
+set -u
+S="${UNREAL_TOOLS_STAND_IN:-}"
+name="$(basename "$0")"
+self="$(readlink -f "$0")"
+
+make_app() { # <app folder> <version>
+  mkdir -p "$1/Contents/Developer/usr/bin"
+  ln -s "$self" "$1/Contents/Developer/usr/bin/xcodebuild"
+  printf '<plist version="1.0"><dict>\n<key>CFBundleShortVersionString</key>\n<string>%s</string>\n</dict></plist>\n' "$2" \
+    > "$1/Contents/Info.plist"
+}
+version_of() { sed -n 's/^<string>\(.*\)<\/string>$/\1/p' "$1/Contents/Info.plist"; }
+
+if [ "$name $1" = "unreal-tools-stand-in.sh setup" ]; then
+  root="$2"
+  shift 2
+  mkdir -p "$root/state" "$root/bin" "$root/home" "$root/tmp" "$root/Applications" "$root/CommandLineTools"
+  ln -s "$root/Applications" "$root/state/applications"
+  echo "$root/CommandLineTools" > "$root/state/selected"
+  touch "$root/state/calls"
+  for program in brew pkgutil plutil sudo xcode-select xcrun xip; do
+    [ -e "$root/bin/$program" ] || ln -s "$self" "$root/bin/$program"
+  done
+  # macOS's own python3 comes from the selected tools, and Ansible runs every task with it.
+  cat > "$root/python3" <<PYTHON
+#!/bin/bash
+export UNREAL_TOOLS_STAND_IN="$root/state" TMPDIR="$root/tmp" PATH="$root/bin:\$PATH"
+xcrun python3 && exec $(command -v python3) "\$@"
+PYTHON
+  chmod 755 "$root/python3"
+  version=
+  for word in "$@"; do
+    case "$word" in
+      xcode=*) version="${word#xcode=}"; make_app "$root/Applications/Xcode.app" "$version" ;;
+      license | first-launch | metal) echo "$version" > "$root/state/$word" ;;
+      selected) echo "$root/Applications/Xcode.app/Contents/Developer" > "$root/state/selected" ;;
+      epic) mkdir "$root/Applications/Epic Games Launcher.app" ;;
+      *) exit 64 ;;
+    esac
+  done
+  exit 0
+fi
+if [ "$name $1" = "unreal-tools-stand-in.sh archive" ]; then
+  echo "$3 $4 $5" > "$2"
+  exit 0
+fi
+
+by="admin"
+[ -z "${UNREAL_TOOLS_ROOT:-}" ] || by="root"
+record() { echo "$by: $name $*" >> "$S/calls"; }
+need() { [ "$by" = "$1" ] || { echo "$name: must be run as $1" >&2; exit 77; }; }
+done_for() { [ "$(cat "$S/$1" 2>/dev/null)" = "$2" ]; }
+if [ -e "$S/stop-at" ] && [[ "$name $*" == "$(cat "$S/stop-at")"* ]]; then
+  record "$*"
+  [ "$name" != xip ] || make_app "$PWD/Xcode.app" half
+  [ ! -e "$S/hang" ] || exec sleep 60
+  echo "$name stopped" >&2
+  exit 1
+fi
+
+case "$name $*" in
+  "sudo "*)
+    export UNREAL_TOOLS_ROOT=1
+    while [ $# -gt 0 ]; do case "$1" in -u) shift 2 ;; -*) shift ;; *) break ;; esac; done
+    exec "$@" ;;
+  "brew install --cask epic-games")
+    need admin
+    record "$*"
+    mkdir "$S/applications/Epic Games Launcher.app" ;;
+  # The status lines macOS prints. A developer's package also exits 0.
+  "pkgutil --check-signature "*)
+    read -r signer _ < "$2" || exit 1
+    printf 'Package "%s":\n' "$(basename "$2")"
+    case "$signer" in
+      apple) printf '   Status: signed Apple Software\n   Certificate Chain:\n    1. Software Update\n' ;;
+      developer) printf '   Status: signed by a developer certificate issued by Apple for distribution\n' ;;
+      *) printf '   Status: no signature\n'; exit 1 ;;
+    esac ;;
+  "xip --expand "*)
+    need admin
+    record --expand "$(basename "$2")"
+    read -r _ app version < "$2"
+    make_app "$PWD/$app" "$version" ;;
+  "plutil -extract CFBundleShortVersionString raw -o - "*)
+    [ -e "$6" ] || { echo "$6: file does not exist or is not readable" >&2; exit 1; }
+    version_of "${6%/Contents/Info.plist}" ;;
+  "xcode-select -p") cat "$S/selected" ;;
+  "xcode-select --switch "*)
+    need root
+    [ -d "$2" ] || { echo "xcode-select: error: invalid developer directory '$2'" >&2; exit 1; }
+    record --switch "$(case "$2" in *Xcode.app*) echo Xcode ;; *) echo CommandLineTools ;; esac)"
+    echo "$2" > "$S/selected" ;;
+  # The tools of the command line tools need no license. Xcode's refuse until the license of that Xcode is accepted.
+  "xcrun "*)
+    selected="$(cat "$S/selected")"
+    app="${selected%/Contents/Developer}"
+    if [ "$app" = "$selected" ]; then
+      [ "$1" != --sdk ] || { echo 'xcrun: error: unable to find utility "metal", not a developer tool or in PATH' >&2; exit 72; }
+      exit 0
+    fi
+    version="$(version_of "$app")" || exit 1
+    done_for license "$version" || {
+      echo "You have not agreed to the Xcode license agreements. Please run 'sudo xcodebuild -license'" >&2
+      exit 69
+    }
+    [ "$1" = --sdk ] || exit 0
+    [ "$2 $3 $4 $6" = "macosx metal -c -o" ] && grep -q '^kernel void' "$5" || exit 64
+    done_for metal "$version" || {
+      echo "error: cannot execute tool 'metal' due to missing Metal Toolchain; use: xcodebuild -downloadComponent MetalToolchain" >&2
+      exit 1
+    }
+    echo air > "$7" ;;
+  "xcodebuild "*)
+    version="$(version_of "${0%/Contents/Developer/usr/bin/xcodebuild}")"
+    case "$*" in
+      "-checkFirstLaunchStatus") done_for first-launch "$version" || exit 69 ;;
+      "-license accept") need root; record "$*"; echo "$version" > "$S/license" ;;
+      "-runFirstLaunch") need root; record "$*"; echo "$version" > "$S/first-launch" ;;
+      "-downloadComponent MetalToolchain") need admin; record "$*"; echo "$version" > "$S/metal" ;;
+      *) exit 64 ;;
+    esac ;;
+  *) echo "No stand-in for: $name $*" >&2; exit 64 ;;
+esac

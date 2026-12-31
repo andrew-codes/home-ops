@@ -73,6 +73,7 @@ const startDeploy = (
       "--host=192.0.2.10",
       "--user=admin",
       `--sshPublicKeysFile=${path.join(dir, "operator.pub")}`,
+      "--xcodeXip=/Users/admin/Xcode.xip",
     ],
     { cwd: root, encoding: "utf8", env, timeout: 60_000 },
   )

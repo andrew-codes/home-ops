@@ -56,8 +56,9 @@ suite("the Mac mini deploy-part target", () => {
   })
 
   // HOO-1160: the crew's build tools can be deployed while other work runs on the Mac, so the part holds no
-  // update, restart, account or privilege step. It ends the full deploy, because its Docker step can stop.
-  it("lists only the crew tool tasks and ends the full deploy with the same tasks", () => {
+  // update, restart, account or privilege step. Its Docker step can stop, so in the full deploy only the part
+  // for Unreal Engine comes after it.
+  it("lists only the crew tool tasks and runs the same tasks in the full deploy", () => {
     const toolTasks = [
       "Run each crew tool's check as the admin user",
       "Install the crew tools that are missing",
@@ -78,7 +79,40 @@ suite("the Mac mini deploy-part target", () => {
     expect(tasks("part.yml", { mac_mini_part: "crew-tools" })).toEqual(
       toolTasks,
     )
-    expect(tasks("deploy.yml").slice(-toolTasks.length)).toEqual(toolTasks)
+    const full = tasks("deploy.yml")
+    const start = full.indexOf(toolTasks[0])
+    expect(full.slice(start, start + toolTasks.length)).toEqual(toolTasks)
+  })
+
+  // HOO-1600: the part installs what Unreal Engine needs and holds no update, restart or account step. It ends the
+  // full deploy, because it stops while the Mac has neither Xcode nor its archive.
+  it("lists only the Unreal Engine tasks and ends the full deploy with the same tasks", () => {
+    const unrealTasks = [
+      "Look for the Epic Games Launcher",
+      "Install the Epic Games Launcher",
+      "Look for this version of Xcode",
+      "Look for the Xcode archive",
+      "Require the Xcode archive on the Mac",
+      "Read who signed the Xcode archive",
+      "Require Apple's own signature on the Xcode archive",
+      "Expand the Xcode archive",
+      "Read the version in the Xcode archive",
+      "Require the planned version in the Xcode archive",
+      "Put Xcode in the Applications folder",
+      "Look for a finished setup of Xcode",
+      "Accept Xcode's license",
+      "Do Xcode's first launch",
+      "Select Xcode",
+      "Look for a Metal compiler that works",
+      "Download the Metal toolchain",
+      "Require the Metal toolchain downloaded in time",
+      "Check each tool Unreal Engine needs",
+      "Report each tool Unreal Engine needs",
+    ]
+    expect(tasks("part.yml", { mac_mini_part: "unreal-tools" })).toEqual(
+      unrealTasks,
+    )
+    expect(tasks("deploy.yml").slice(-unrealTasks.length)).toEqual(unrealTasks)
   })
 
   it("rejects unregistered tasks and every parent-relative task name", () => {
