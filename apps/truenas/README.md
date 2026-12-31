@@ -31,16 +31,16 @@ OP_VAULT=<vault-name> yarn nx run truenas:deploy
 
 Run it as the captain, not from an agent session - see [AGENTS.md](AGENTS.md). [`scripts/deploy.ts`](scripts/deploy.ts) reads the secrets below through the repo's [1Password-backed configuration API](../../packages/configuration-1password) and runs the playbook with the SSH user as `ansible_user`. SSH uses your normal key setup, and the user must be able to run `midclt` (an admin user can).
 
-| Secret                          | Used for                                                                                                                      |
-| ------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `truenas/ip`                    | The host to run the playbook against                                                                                          |
-| `truenas/username`              | The SSH user                                                                                                                  |
-| `k8s/ip`                        | The Kubernetes node that receives metrics and logs (already exists)                                                           |
-| `truenas/health-dir`            | Directory on a pool dataset, under `/mnt/<pool>/`, that the play creates and installs the health collector into               |
-| `truenas/b2-key-id`             | Backblaze B2 application key id, applied after the key check as the account of the TrueNAS cloud credential (optional)        |
-| `truenas/b2-key`                | Backblaze B2 application key, applied after the key check as the key of the cloud credential (optional)                       |
-| `truenas/b2-bucket`             | B2 bucket of every cloud sync task without its own, replacing `truenas_cloudsync_bucket` in the vars (optional)               |
-| `firstmate-vm/truenas-username` | The TrueNAS account firstmate mounts the Home Assistant config share with; it gets edit access beside the SSH user (optional) |
+| Secret                          | Used for                                                                                                                                                       |
+| ------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `truenas/ip`                    | The host to run the playbook against                                                                                                                           |
+| `truenas/username`              | The SSH user                                                                                                                                                   |
+| `k8s/ip`                        | The Kubernetes node that receives metrics and logs (already exists)                                                                                            |
+| `truenas/health-dir`            | Directory on a pool dataset, under `/mnt/<pool>/`, that the play creates and installs the health collector and the [storage guard](#storage-guard) script into |
+| `truenas/b2-key-id`             | Backblaze B2 application key id, applied after the key check as the account of the TrueNAS cloud credential (optional)                                         |
+| `truenas/b2-key`                | Backblaze B2 application key, applied after the key check as the key of the cloud credential (optional)                                                        |
+| `truenas/b2-bucket`             | B2 bucket of every cloud sync task without its own, replacing `truenas_cloudsync_bucket` in the vars (optional)                                                |
+| `firstmate-vm/truenas-username` | The TrueNAS account firstmate mounts the Home Assistant config share with; it gets edit access beside the SSH user (optional)                                  |
 
 **Supported release.** The play is written and checked against TrueNAS 27.0. [`src/deploy/tasks/version.yml`](src/deploy/tasks/version.yml) runs first and fails before anything is written when `system.version` reports less than `truenas_deploy_min_version` (`27.0`, set in [`src/deploy/vars/version.yml`](src/deploy/vars/version.yml)). On a host still on 25.10, run `yarn nx run truenas:upgrade` first. REST is removed in 27, but nothing here uses it: every call is `midclt call`, which talks to the WebSocket API. Raise the minimum only after comparing the methods below with the new release's [API changelog](https://api.truenas.com/v27.0/changelog.html).
 
@@ -98,7 +98,7 @@ The upgrade has not been run against a live NAS. The play was tested against a s
 
 If the NAS has to be reinstalled, it comes back on 27.0 and this app rebuilds what it owns. Nothing in the repo installs the operating system, and none of the steps below are automated. Run the `nx` steps as the captain, not from an agent session (see [AGENTS.md](AGENTS.md)).
 
-**What the repo rebuilds.** `yarn nx run truenas:deploy` recreates, from the repo and 1Password: the `victoriametrics` Graphite exporter, the remote syslog server, the health cron job and the collector script in `truenas/health-dir`, ZFS autotrim on the SSD pools, the cloud sync datasets, the Backblaze B2 cloud credential (when the key in `truenas/b2-key-id` and `truenas/b2-key` passes [the key check](#datasets-and-cloud-sync-tasks)) and the B2 cloud sync tasks.
+**What the repo rebuilds.** `yarn nx run truenas:deploy` recreates, from the repo and 1Password: the `victoriametrics` Graphite exporter, the remote syslog server, the health cron job and the collector script in `truenas/health-dir`, the storage guard when its tag is named, ZFS autotrim on the SSD pools, the cloud sync datasets, the Backblaze B2 cloud credential (when the key in `truenas/b2-key-id` and `truenas/b2-key` passes [the key check](#datasets-and-cloud-sync-tasks)) and the B2 cloud sync tasks.
 
 **What is manual.** Everything else: installing the OS, the network and the admin user and its SSH key, importing the pools, and the rest of the configuration (users and groups, SMB shares such as `isos`, Time Machine, snapshot and replication tasks, apps such as Proxmox Backup Server, certificates, services, alerts). Restoring the saved configuration (step 4) brings all of that back at once; without it you rebuild it by hand, and the repo does not describe it.
 
@@ -240,7 +240,7 @@ It runs only when the deploy names its tag, so a normal deploy and the `exposure
 ANSIBLE_RUN_TAGS=storage-guard OP_VAULT=<vault-name> yarn nx run truenas:deploy --output-style=stream
 ```
 
-With exactly that tag, the deploy reads only the NAS address and user from 1Password, and does not sign in to Backblaze.
+With exactly that tag, the deploy reads only the NAS address, user and `truenas/health-dir` from 1Password, and does not sign in to Backblaze.
 
 After the first run on the NAS, check in this order, and undo the guard if a check fails:
 
@@ -248,9 +248,11 @@ After the first run on the NAS, check in this order, and undo the guard if a che
 2. The NAS web page and SSH still answer, the node still has its iSCSI sessions, and the cluster volumes are healthy.
 3. From the main network, port 3260 does not answer at the storage address, and does answer at the main address.
 
-TrueNAS keeps no nftables rules across a reboot. The play registers the rules as a `POSTINIT` start-up command (`initshutdownscript.create`), and loads them with that same command, so no reboot is necessary. The command checks the same as the play, and loads nothing when the storage port does not hold the storage address, or when another table or start-up command uses the guard's name. It replaces only the table it read, by its handle, and creates a missing one with `create`, so a table that takes the name in between is left alone.
+TrueNAS keeps no nftables rules across a reboot, so the play registers a `POSTINIT` start-up command (`initshutdownscript.create`). TrueNAS takes at most 1024 characters for that command, so the guard's checks are in a script, `storage-guard.sh`, that the play writes to the `truenas/health-dir` directory (root, mode `0600`). An upgrade keeps that directory, because it is on a pool dataset. The command reads the script once, and runs that text only when its SHA-256 is the one the play wrote. A script that is missing, changed or on a pool that is not mounted loads nothing. The play loads the rules with the same command, so no reboot is necessary.
 
-The play reads the interfaces, the table and the start-up commands before it writes. It stops and changes nothing when it cannot read one of them, when the table with the guard's name is not the guard's, when another start-up command has a name that starts with `storage-guard` or acts on `inet storage_guard`, or when the storage port does not hold the storage address. A guard from an earlier run then stays in place. When the rules load but the start-up command cannot be set, the play says so: run it again. [`storage-verify`](#storage-network) prints one PASS or FAIL line with what it read of the table and the start-up command. The line fails until the guard was run.
+The script checks the same as the play. It loads nothing when the storage port does not hold the storage address, or when another table or start-up command uses the guard's name. It replaces only the table it read, by its handle, and creates a missing one with `create`, so a table that takes the name in between is left alone.
+
+The play first checks that the command and its comment are within what TrueNAS takes. It then reads the interfaces, the table, the script and the start-up commands before it writes. It stops and changes nothing when the command is too long, or when it cannot read one of them. It also stops when the table or the script is not the guard's, when the storage port does not hold the storage address, or when another start-up command has a name that starts with `storage-guard`, acts on `inet storage_guard` or runs `storage-guard.sh`. A guard from an earlier run then stays in place. When the rules load but the start-up command cannot be set, the play says so: run it again. [`storage-verify`](#storage-network) prints one PASS or FAIL line with what it read of the table, the script and the start-up command. The line fails until the guard was run.
 
 The guard sets rules for the addresses that the storage port holds when it runs. Run it again after the port gets a new IPv6 address.
 
@@ -258,13 +260,15 @@ The guard sets rules for the addresses that the storage port holds when it runs.
 
 Do not rename the storage port while the guard is loaded. The guard then drops the cluster's traffic too. Undo the guard first.
 
-To undo it, run these on the NAS as root. Do not run the deploy with the `storage-guard` tag afterwards, or it sets the guard again. A failed registration or boot can leave only the table or only the start-up command, so read both before you delete either. A command that fails is not an absence: stop there.
+To undo it, run these on the NAS as root. Do not run the deploy with the `storage-guard` tag afterwards, or it sets the guard again. A failed registration or boot can leave only some of the table, the start-up command and the script, so read all of them before you delete any. A command that fails is not an absence: stop there.
 
-1. Run `midclt call initshutdownscript.query`. Look for each entry whose comment starts with `storage-guard` or whose command names `inet storage_guard`. There must be none, or only the one whose comment is `storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)`. Note its `id`. Otherwise stop and find out why.
+1. Run `midclt call initshutdownscript.query`. Look for each entry whose comment starts with `storage-guard` or whose command names `inet storage_guard` or `storage-guard.sh`. There must be none, or only the one whose comment is `storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)`. Note its `id`. Otherwise stop and find out why.
 2. Run `nft list tables`. When it lists `table inet storage_guard`, run `nft -j list table inet storage_guard`. Its `table` record must hold `"comment": "home-ops storage-guard"`, with nothing more inside the quotes. Note the `handle` in that record. Otherwise stop. Do not judge by the text listing: it prints a comment unescaped.
-3. When step 1 found the entry, run `midclt call initshutdownscript.delete <id>`.
-4. When step 2 found the table, run `nft delete table inet handle <handle>`.
-5. Repeat steps 1 and 2. Both must find nothing.
+3. Run `head -n 1 <health-dir>/storage-guard.sh`. A script that is there must start with `# home-ops storage-guard start-up script (apps/truenas)`. Otherwise stop.
+4. When step 1 found the entry, run `midclt call initshutdownscript.delete <id>`.
+5. When step 2 found the table, run `nft delete table inet handle <handle>`.
+6. When step 3 found the script, run `rm <health-dir>/storage-guard.sh`.
+7. Repeat steps 1 to 3. All must find nothing.
 
 ## Storage network
 

@@ -7,6 +7,7 @@
 // steps build on each other, in order.
 import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import path from "node:path"
 
 const app = path.join(__dirname, "../../..")
@@ -15,6 +16,8 @@ const lab = "/truenas/testing/storage-guard"
 const storage = "192.168.20.1"
 const storage6 = "2001:db8:20::1"
 const main = "192.0.2.1"
+const healthDir = "/mnt/tank/health"
+const scriptPath = `${healthDir}/storage-guard.sh`
 
 const docker = (...args: string[]) => {
   const result = spawnSync("docker", args, {
@@ -38,15 +41,20 @@ const must = (command: string): string => {
 
 // The playbooks run on the NAS itself, which here is the nas namespace.
 // The variables the other tasks of the NAS need from the deploy wrapper.
-const wrapperVars = `-e observability_host=192.0.2.2 -e truenas_iscsi_portal_ip=${main}`
+const wrapperVars = `-e observability_host=192.0.2.2 -e truenas_iscsi_portal_ip=${main} -e health_dir=/mnt/tank/health`
 const playbook = (file: string, options = "", vars = wrapperVars) =>
   run(
     `ip netns exec nas env PATH=${lab}:$PATH ANSIBLE_HOME=/tmp/ansible ANSIBLE_NOCOLOR=1 ` +
       `ansible-playbook -i localhost, /truenas/src/deploy/${file} ${options} ` +
       `-e ansible_connection=local -e ansible_python_interpreter=/usr/bin/python3 ${vars}`,
   )
-// A run of the guard alone gets none of them (scripts/deploy.ts).
-const deploy = () => playbook("index.yml", "--tags storage-guard", "")
+// A run of the guard alone gets only the script's directory (scripts/deploy.ts).
+const deploy = (directory = healthDir, options = "") =>
+  playbook(
+    "index.yml",
+    `--tags storage-guard ${options}`,
+    `-e health_dir=${directory}`,
+  )
 
 const writes = (): string[] =>
   run("cat /tmp/writes.log; rm -f /tmp/writes.log")
@@ -134,28 +142,37 @@ const marker = "home-ops storage-guard"
 const tableComment = `comment "${marker}"`
 const entryComment =
   "storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)"
+const script = [
+  "# home-ops storage-guard start-up script (apps/truenas)",
+  "# Written by the storage-guard deploy. The start-up command runs it only as written.",
+  "entries=$(midclt call initshutdownscript.query) || exit 1",
+  "printf '%s\\n' \"$entries\" | python3 -c " +
+    "'import json, sys; a = json.load(sys.stdin); assert isinstance(a, list); " +
+    'assert all(type(e["id"]) is int and isinstance(e["comment"], str) and isinstance(e["command"], (str, type(None))) for e in a); ' +
+    'f = [e for e in a if e["comment"].startswith("storage-guard") or any(w in (e["command"] or "") for w in ("inet storage_guard", "storage-guard.sh"))]; ' +
+    'print(json.dumps(f)); sys.exit(3 if [e["comment"] for e in f] not in ([], [sys.argv[1]]) else 0)\' ' +
+    `'${entryComment}' >/dev/null || exit 1`,
+  "tables=$(/usr/sbin/nft list tables) || exit 1",
+  "old=",
+  "if echo \"$tables\" | grep -qx 'table inet storage_guard'; then",
+  "  table=$(/usr/sbin/nft -j list table inet storage_guard) || exit 1",
+  "  handle=$(printf '%s\\n' \"$table\" | python3 -c " +
+    '\'import json, sys; [t] = [o["table"] for o in json.load(sys.stdin)["nftables"] if "table" in o]; ' +
+    'print(t["handle"]) if t.get("comment") == sys.argv[1] else sys.exit(3)\' ' +
+    `'${marker}') || exit 1`,
+  '  old="delete table inet handle $handle; "',
+  "fi",
+  `ip -o addr show dev enp3s0f0np0 to ${storage}/32 | grep -q . || exit 1`,
+  `/usr/sbin/nft "$old"'create table inet storage_guard { ${tableComment}; ` +
+    "chain prerouting { type filter hook prerouting priority raw; policy accept; " +
+    `${others} ip daddr ${storage} counter drop; ${others} ip6 daddr ${storage6} counter drop; }; }'`,
+].join("\n")
+const sha = createHash("sha256").update(script).digest("hex")
 const entry = {
   type: "COMMAND",
   command:
-    "entries=$(midclt call initshutdownscript.query) || exit 1; " +
-    "printf '%s\\n' \"$entries\" | python3 -c " +
-    "'import json, sys; a = json.load(sys.stdin); assert isinstance(a, list); " +
-    'assert all(type(e["id"]) is int and isinstance(e["comment"], str) and isinstance(e["command"], (str, type(None))) for e in a); ' +
-    'f = [e for e in a if e["comment"].startswith("storage-guard") or "inet storage_guard" in (e["command"] or "")]; ' +
-    'print(json.dumps(f)); sys.exit(3 if [e["comment"] for e in f] not in ([], [sys.argv[1]]) else 0)\' ' +
-    `'${entryComment}' >/dev/null || exit 1; ` +
-    "tables=$(/usr/sbin/nft list tables) || exit 1; old=; " +
-    "if echo \"$tables\" | grep -qx 'table inet storage_guard'; " +
-    "then table=$(/usr/sbin/nft -j list table inet storage_guard) || exit 1; " +
-    "handle=$(printf '%s\\n' \"$table\" | python3 -c " +
-    '\'import json, sys; [t] = [o["table"] for o in json.load(sys.stdin)["nftables"] if "table" in o]; ' +
-    'print(t["handle"]) if t.get("comment") == sys.argv[1] else sys.exit(3)\' ' +
-    `'${marker}') || exit 1; ` +
-    'old="delete table inet handle $handle; "; fi; ' +
-    `ip -o addr show dev enp3s0f0np0 to ${storage}/32 | grep -q . || exit 1; ` +
-    `/usr/sbin/nft "$old"'create table inet storage_guard { ${tableComment}; ` +
-    "chain prerouting { type filter hook prerouting priority raw; policy accept; " +
-    `${others} ip daddr ${storage} counter drop; ${others} ip6 daddr ${storage6} counter drop; }; }'`,
+    `script=$(cat ${scriptPath}) && ` +
+    `[ "$(printf '%s' "$script" | sha256sum)" = '${sha}  -' ] || exit 1; sh -c "$script"`,
   when: "POSTINIT",
   enabled: true,
   timeout: 10,
@@ -167,8 +184,8 @@ const otherTables = () => must("ip netns exec nas nft -s list table inet other")
 const guardTable = () =>
   run("ip netns exec nas nft -s list table inet storage_guard")
 
-const verifyLine = (table: string, command: string) =>
-  `- storage guard for ${storage}: table loaded and start-up command configured (read: table ${table}, command ${command})`
+const verifyLine = (table: string, command: string, file = "ours") =>
+  `- storage guard for ${storage}: table loaded and start-up command configured (read: table ${table}, script ${file}, command ${command})`
 const verify = () => playbook("storage-verify.yml")
 
 type Entry = Record<string, unknown> & { id: number; comment: string }
@@ -238,6 +255,10 @@ const undo = () => {
   }
   if (found.length) midclt("initshutdownscript.delete", String(found[0].id))
   if (handle) must(`ip netns exec nas nft delete table inet handle ${handle}`)
+  if (run(`test -e ${scriptPath}`).status === 0) {
+    expect(must(`head -n 1 ${scriptPath}`)).toBe(script.split("\n")[0])
+    must(`rm ${scriptPath}`)
+  }
 }
 
 // Puts another's table under the guard's name right after the guard's command
@@ -349,6 +370,10 @@ needsAnsible(describe, "docker")("storage guard", () => {
     expect(JSON.parse(must("cat /tmp/startup.json"))).toEqual([
       { id: 1, script: "", ...entry },
     ])
+    expect(must(`cat ${scriptPath}`)).toBe(script)
+    expect(must(`stat -c '%U %a' ${healthDir} ${scriptPath}`)).toBe(
+      "root 700\nroot 600",
+    )
     expect(reach()).toEqual(guarded)
     expect(askedByArp()).toBe("no answer")
     expect(otherTables()).toBe(untouched)
@@ -430,6 +455,7 @@ needsAnsible(describe, "docker")("storage guard", () => {
         "someone else's start-up command",
       ])
       expect(guardTable().status).not.toBe(0)
+      expect(run(`test -e ${scriptPath}`).status).not.toBe(0)
       expect(otherTables()).toBe(untouched)
     }
 
@@ -437,7 +463,9 @@ needsAnsible(describe, "docker")("storage guard", () => {
     gone()
     expect(reach()).toEqual(allOpen)
     const result = verify()
-    expect(result.output).toContain(`FAIL ${verifyLine("absent", "absent")}`)
+    expect(result.output).toContain(
+      `FAIL ${verifyLine("absent", "absent", "absent")}`,
+    )
     expect(result.status).not.toBe(0)
 
     // The table alone, as a failed registration leaves it.
@@ -480,6 +508,173 @@ needsAnsible(describe, "docker")("storage guard", () => {
     writes()
   }, 180_000)
 
+  // Source: the deploy whose start-up command the NAS refused as too long left
+  // the rules loaded and no start-up command, and the next deploy starts there.
+  it("takes over today's state: the rules loaded and ours, and no start-up command registered", () => {
+    midclt(
+      "initshutdownscript.delete",
+      String(entries().find((e) => e.comment === entryComment)!.id),
+    )
+    must(`rm ${scriptPath}`)
+    writes()
+    const loaded = tableRecord()
+
+    const result = deploy()
+
+    expect(result.output).toContain(
+      "storage guard: rules already loaded, start-up command registered",
+    )
+    expect(result.status).toBe(0)
+    expect(writes()).toEqual([
+      expect.stringMatching(/^initshutdownscript\.create /),
+    ])
+    expect(tableRecord()).toEqual(loaded)
+    expect(must(`cat ${scriptPath}`)).toBe(script)
+    dropTable()
+    expect(boot().output).toBe("")
+    expect(reach()).toEqual(guarded)
+  }, 180_000)
+
+  // Source: a start-up command that runs a file must be shown to load nothing
+  // when the file is missing, changed or not yet mounted.
+  it.each([
+    [
+      "missing",
+      `mv ${scriptPath} /tmp/kept-script`,
+      `mv /tmp/kept-script ${scriptPath}`,
+      "absent",
+    ],
+    [
+      "changed",
+      `cp -p ${scriptPath} /tmp/kept-script; echo true >>${scriptPath}`,
+      `cp -p /tmp/kept-script ${scriptPath}`,
+      "changed",
+    ],
+    [
+      "on a pool that is not mounted",
+      "mv /mnt/tank /mnt/unmounted",
+      "mv /mnt/unmounted /mnt/tank",
+      "absent",
+    ],
+  ])(
+    "loads nothing at start-up when the script is %s",
+    (_, breakIt, mend, state) => {
+      dropTable()
+      must(breakIt)
+
+      const booted = boot()
+      const table = guardTable().status
+      const verified = verify()
+      must(mend)
+
+      expect(booted.status).not.toBe(0)
+      expect(table).not.toBe(0)
+      expect(verified.output).toContain(
+        `FAIL ${verifyLine("absent", "ours", state)}`,
+      )
+      expect(boot().status).toBe(0)
+      expect(reach()).toEqual(guarded)
+    },
+    180_000,
+  )
+
+  it("writes its own script again when it was changed", () => {
+    must(`echo true >>${scriptPath}`)
+
+    const result = deploy()
+
+    expect(result.status).toBe(0)
+    expect(must(`cat ${scriptPath}`)).toBe(script)
+    expect(writes()).toEqual([])
+  }, 120_000)
+
+  it.each([
+    ["file that is not the guard's", `echo 'echo theirs' >${scriptPath}`],
+    [
+      "link to the guard's own text",
+      `cp ${scriptPath}.kept /tmp/linked; ln -sf /tmp/linked ${scriptPath}`,
+    ],
+  ])(
+    "leaves a %s at the script's path",
+    (_, put) => {
+      must(`cp -p ${scriptPath} ${scriptPath}.kept`)
+      must(put)
+      const found = () =>
+        must(`stat -c '%F %N' ${scriptPath}; cat ${scriptPath}`)
+      const theirs = found()
+
+      const result = deploy()
+      const verified = verify()
+
+      expect(result.status).not.toBe(0)
+      expect(result.output).toContain("uses its name")
+      expect(writes()).toEqual([])
+      expect(found()).toBe(theirs)
+      expect(verified.output).toContain(
+        `FAIL ${verifyLine("ours", "ours", "not ours")}`,
+      )
+      must(`mv -f ${scriptPath}.kept ${scriptPath}`)
+    },
+    180_000,
+  )
+
+  // Source: TrueNAS 27.0.1 refuses a start-up command over 1024 characters and a
+  // comment over 255, and it refused one only after the rules were loaded.
+  it.each([
+    ["command", 1024],
+    ["comment", 255],
+  ])(
+    "has a stand-in that refuses a %s over %i characters",
+    (field, limit) => {
+      const create = (length: number) =>
+        midclt(
+          "initshutdownscript.create",
+          JSON.stringify({
+            type: "COMMAND",
+            command: "true",
+            when: "POSTINIT",
+            comment: "another",
+            [field]: "x".repeat(length),
+          }),
+        )
+      const before = entries()
+
+      const refused = create(limit + 1)
+
+      expect(refused.status).not.toBe(0)
+      expect(refused.output).toContain(
+        `data.${field}: String should have at most ${limit} characters`,
+      )
+      expect(entries()).toEqual(before)
+      const accepted = create(limit)
+      expect(accepted.status).toBe(0)
+      midclt(
+        "initshutdownscript.delete",
+        String(JSON.parse(accepted.stdout).id),
+      )
+      writes()
+    },
+    60_000,
+  )
+
+  it("changes nothing when TrueNAS would reject its start-up command", () => {
+    dropTable()
+    const long = `/mnt/tank/${Array(4).fill("d".repeat(230)).join("/")}`
+    const before = entries()
+
+    const result = deploy(long)
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain(
+      "The storage guard was not set, and nothing changed: its start-up command is",
+    )
+    expect(writes()).toEqual([])
+    expect(entries()).toEqual(before)
+    expect(guardTable().status).not.toBe(0)
+    expect(run(`test -e /mnt/tank/${"d".repeat(230)}`).status).not.toBe(0)
+    expect(boot().status).toBe(0)
+  }, 120_000)
+
   it("fails storage-verify when only the table is gone", () => {
     dropTable()
 
@@ -516,6 +711,7 @@ needsAnsible(describe, "docker")("storage guard", () => {
     const result = playbook(
       "index.yml",
       `--tags storage-guard -e '${failing.replace(/'/g, `'\\''`)}'`,
+      `-e health_dir=${healthDir}`,
     )
 
     expect(result.status).not.toBe(0)
@@ -579,6 +775,7 @@ needsAnsible(describe, "docker")("storage guard", () => {
       "acts on the guard's table",
       { command: "nft delete table inet storage_guard" },
     ],
+    ["runs the guard's script", { command: `sh ${scriptPath}` }],
   ])(
     "writes and loads nothing when a second start-up command %s",
     (_, other) => {

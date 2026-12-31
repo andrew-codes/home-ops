@@ -19,6 +19,8 @@ const run = async (
   const truenasIp = await configurationApi.get("truenas/ip")
   const truenasUsername = await configurationApi.get("truenas/username")
   const observabilityHost = await configurationApi.get("k8s/ip")
+  // Holds the storage guard's start-up script.
+  const healthDir = await configurationApi.get("truenas/health-dir")
 
   await runPlaybook(
     path.join(__dirname, "..", "src", "deploy", "storage-verify.yml"),
@@ -26,6 +28,7 @@ const run = async (
     {
       ansible_user: truenasUsername,
       observability_host: observabilityHost,
+      health_dir: healthDir,
       truenas_iscsi_portal_ip: truenasIp,
       ...storageVars(process.env),
     },

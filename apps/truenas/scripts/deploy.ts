@@ -59,9 +59,13 @@ const run = async (
   }
   const playbook = path.join(deployDir, "index.yml")
   // The storage guard is the one change made on its own, so a run of its tag
-  // alone reads no other item and signs in to nothing it does not use.
+  // alone reads only what the guard uses and signs in to nothing else. The guard
+  // keeps its start-up script in truenas/health-dir.
   if (process.env.ANSIBLE_RUN_TAGS === "storage-guard") {
-    await runPlaybook(playbook, [truenasIp], { ansible_user: truenasUsername })
+    await runPlaybook(playbook, [truenasIp], {
+      ansible_user: truenasUsername,
+      health_dir: await configurationApi.get("truenas/health-dir"),
+    })
     return
   }
   const observabilityHost = await configurationApi.get("k8s/ip")

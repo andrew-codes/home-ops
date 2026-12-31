@@ -27,6 +27,7 @@ describe("storage-verify", () => {
         "truenas/ip": "10.0.0.5",
         "truenas/username": "admin",
         "k8s/ip": "10.0.0.9",
+        "truenas/health-dir": "/mnt/tank/health",
       }),
     )
 
@@ -39,6 +40,7 @@ describe("storage-verify", () => {
       observability_host: "10.0.0.9",
       truenas_iscsi_portal_ip: "10.0.0.5",
       truenas_iscsi_path: "both",
+      health_dir: "/mnt/tank/health",
     })
   })
 })

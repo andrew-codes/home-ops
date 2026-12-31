@@ -47,6 +47,9 @@ by_hand probe eth0 enp3s0f1np1
 by_hand node st0 enp3s0f0np0
 by_hand app eth0 veth-app
 
+# The pool dataset that the deploy puts the start-up script on.
+mkdir -p /mnt/tank
+
 # The middleware's client is on the PATH of every user on the NAS.
 ln -s /truenas/testing/storage-guard/midclt /usr/bin/midclt
 

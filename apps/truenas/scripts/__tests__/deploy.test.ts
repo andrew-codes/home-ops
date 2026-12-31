@@ -214,13 +214,17 @@ esac
 
   // Source: the NAS deploy of the storage guard is approved for that tag alone,
   // so it may reach nothing else.
-  it("reads only the NAS address and user, and asks Backblaze nothing, for the storage guard alone", async () => {
+  it("reads only the NAS address, user and script directory, and asks Backblaze nothing, for the storage guard alone", async () => {
     const answers = jest.fn(backblaze(stored["truenas/b2-key"], syncBucket))
     const read: string[] = []
 
     await expect(deploy(answers, {}, "storage-guard", read)).rejects.toThrow()
 
-    expect(read).toEqual(["truenas/ip", "truenas/username"])
+    expect(read).toEqual([
+      "truenas/ip",
+      "truenas/username",
+      "truenas/health-dir",
+    ])
     expect(answers).not.toHaveBeenCalled()
     expect(
       fs.readFileSync(path.join(dir, "calls.log"), "utf8").trim().split("\n"),
