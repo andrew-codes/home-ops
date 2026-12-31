@@ -42,7 +42,7 @@ No entry that can change one of these is marked, and Andrew runs those himself i
 
 `pbs:deploy` is in the last group. It sets the backup server's prune, garbage collection and verify
 schedules, and that server holds firstmate's backups: the `daily-pbs` job in
-[`pve-next.yml`](../../apps/pve/src/deploy/vars/pve-next.yml) sends every guest but the two it excludes there.
+[`pve-next.yml`](../../apps/pve/src/deploy/vars/pve-next.yml) sends its nightly guest backups there.
 
 ## Firstmate's own keys
 
