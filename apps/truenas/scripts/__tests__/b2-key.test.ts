@@ -1463,7 +1463,8 @@ test("a stored key is applied as it is exactly when it is narrow", async () => {
     }
   }
   expect(cases).toBe(16 * (1 + others.length) * 5 * 2)
-})
+  // Every case that reads the NAS writes its host key pin to disk.
+}, 60_000)
 
 // Rule, from the spec of the switch (refused, reply lost and late requests, up to
 // three runs): the NAS only gets a key that passed the trial; a key 1Password
