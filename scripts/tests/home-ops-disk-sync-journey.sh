@@ -17,7 +17,8 @@ for test in "${tests[@]}"; do
   # The stand-in drives keep their bytes in memory. The real disk is this computer's, through a volume.
   storage=(--tmpfs /var/lib/drive:size=1g)
   [ "$test" != a_real_disk ] || storage=(-v /var/lib/drive)
-  docker run --rm --label "home-ops.test-folder=$HOME_OPS_TEST_FOLDER" --network none "${loop_devices[@]}" \
+  docker run --rm --label "home-ops.test-folder=$HOME_OPS_TEST_FOLDER" --network none --cgroupns private \
+    --security-opt writable-cgroups=true "${loop_devices[@]}" \
     -v "$TESTS_DIR/../..:/source:ro" "${storage[@]}" "$journey" \
     python3 -B /source/scripts/tests/home-ops-disk-sync-journey-container.py "Journey.test_$test" \
     >"$TMPDIR/$test" 2>&1 &

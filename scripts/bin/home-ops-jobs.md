@@ -319,23 +319,22 @@ it does not end with `OK`, do not move `k8s-main`.
   drive it finds first, so the program opens the drive by its lasting identity and asks for that again once it has it.
 - No file system, LVM or RAID uses the drive or a partition of it. The kernel refuses the test otherwise, and refuses those
   the drive until the test ends.
-- The drive has no partition, since a partition is a second way to write on it.
-- Nothing else has the drive open. The program asks the kernel's own count for that, so a mapping of the drive or a loop
-  device on it stops the test too. From then until the test ends, the kernel refuses every other program that tries to open
-  the drive to write.
+- The drive has no partition.
 - Each byte of the drive is a zero. Only the mark that a whole test of this same drive leaves can be there too.
 - Nothing wrote on the drive while the program read it. The kernel counts the writes on each drive.
 
-So it does not write over data. A drive that was erased in a way that does not leave zeros counts as not blank, and the test
-then writes nothing. The program reads all 2 TB to know this, which takes about 10 to 20 minutes.
+So it does not write over data that was on the drive when it read it. A drive that was erased in a way that does not leave
+zeros counts as not blank, and the test then writes nothing. The program reads all 2 TB to know this, which takes about 10 to
+20 minutes.
 
 [`pve:add-vm-drive`](../../apps/pve/README.md#a-drive-for-vm-disks) makes the same check before it gives the drive its
-storage, and also asks for the mark of a whole test. Right before Proxmox makes the storage, it has the kernel refuse all
-others again, and asks once more that this is the same drive and that nothing wrote on it since. A drive that was taken out
-and put back, or a node that restarted, stops it too, because the kernel then counts the writes from zero again. Until Proxmox
-is done, only that command and what it starts can write on the drive, and no other program of the same connection.
+storage, and also asks for the mark of a whole test. Right before Proxmox makes the storage, it asks once more that this is
+the same drive and that nothing wrote on it since. A drive that was taken out and put back, or a node that restarted, stops it
+too, because the kernel then counts the writes from zero again.
 
-These rules stop a program that knows nothing of the test. They do not stop an administrator who sets out to get around them.
+**Nobody else may use the drive during the test or while it gets its storage.** Nothing blocks another program that starts to
+write on it then, and neither the test nor the command notices a write after its last check. A test also fills its 80 MiB
+with zeros at its end, so anything that another program wrote there during the test is erased.
 
 Then the program writes 2300 bytes and calls `fdatasync` 50 times a second. Each of these is one sync, with one flush of the
 drive. The first minute has no load. The second minute has a load of 64 MiB a second beside it.
@@ -358,11 +357,14 @@ to its pace: by the program's clock, each write of 1 MiB comes at least 1/64 sec
 write holds up is left out.
 
 This is a changing job, because it writes on the node. It writes within 80 MiB of the new drive alone, and changes no
-setting. At its end it fills that place with zeros again and leaves only its mark of 4 KiB.
+setting. At its end it fills that place with zeros again and leaves only its mark of 4 KiB. The mark says that a test of this
+drive came to its end on the node. It does not say that the drive passed, or that the job got the result: the connection can
+break in the moment that the mark is written. So a result counts only when the job itself received it, which is `STAGE=OK`
+on the receipt of the last run.
 
 The program ends when the look at the drive takes more than 25 minutes, and three minutes after that look at the latest. It
 also stops when the job is killed or the connection is cut, and after 15 seconds when the network goes silent. It then has 5
-seconds to fill the place with zeros, and leaves no mark. One case takes longer: when the drive stops answering, a write can
+seconds to fill the place with zeros, and leaves no mark unless it was already writing it. One case takes longer: when the drive stops answering, a write can
 hang inside the kernel, and the program then stays until the drive answers or the node restarts.
 
 A test cannot clear the place when it reaches its limit of three minutes, when it is killed on the node or when the power
