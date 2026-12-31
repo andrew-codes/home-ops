@@ -1,0 +1,66 @@
+---
+# A crew shell on this Mac runs the Git inside the copy of Infinitary that the background agent starts: that copy puts
+# its git-bin/ first on the shell's search path and names its Git's tree in INFINITARY_GIT_DIR. The agent file is where
+# the Mac records which copy that is. A first mate on another computer keeps its own copy here and replaces it in place,
+# so the app in /Applications can be older. The login shell and a play's own PATH find the Git Apple ships, which skips
+# the condition that scopes the crew signer. CREW_GIT names the launcher in full for the installer and the verifier, so
+# their Git does not depend on the search order.
+- name: Find the Git a crew shell runs
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -c
+      - |
+        import os, platform, plistlib, sys
+        try:
+            with open(sys.argv[1], "rb") as agent:
+                program = plistlib.load(agent)["ProgramArguments"][0]
+            contents, folder = os.path.split(os.path.dirname(program))
+            if not os.path.isabs(program) or folder != "MacOS" or os.path.basename(contents) != "Contents":
+                sys.exit(4)
+        except FileNotFoundError:
+            sys.exit(3)
+        except Exception:
+            sys.exit(4)
+        resources = os.path.join(contents, "Resources")
+        arch = platform.machine()
+        tree = os.path.join(resources, "git", "darwin-" + ("x64" if arch == "x86_64" else arch))
+        print(resources)
+        print(tree)
+        found = (os.path.join(resources, "git-bin", "git"), os.path.join(tree, "bin", "git"))
+        sys.exit(0 if all(os.access(path, os.X_OK) for path in found) else 1)
+      - "{{ admin_home }}/Library/LaunchAgents/com.getinfinitary.infinitary.work.plist"
+  become: false
+  register: crew_git
+  changed_when: false
+  failed_when: false
+
+- name: Note in the job's receipt that the crew's Git was not found
+  ansible.builtin.set_fact:
+    crew_git_noted: >-
+      {{ lookup('ansible.builtin.pipe',
+                'echo ' ~ ({1: 'Infinitary git was not found on the Mac and crew signing was not changed',
+                            3: 'Infinitary agent file was not found on the Mac and crew signing was not changed'}
+                           .get(crew_git.rc, 'Infinitary agent file was not usable on the Mac and crew signing was not changed')
+                           | quote)
+                ~ ' >> "$HOME_OPS_NOTES"') }}
+  when: lookup('ansible.builtin.env', 'HOME_OPS_NOTES') | length > 0 and crew_git.rc != 0
+
+- name: Stop when the crew's Git is not where a crew shell takes it from
+  vars:
+    crew_git_agent: "{{ admin_home }}/Library/LaunchAgents/com.getinfinitary.infinitary.work.plist"
+  ansible.builtin.fail:
+    msg: >-
+      {% if crew_git.rc == 1 %}No Git at {{ crew_git.stdout_lines[0] }}, in the copy of Infinitary that the background
+      agent starts. An Infinitary update may have moved or removed it.{% elif crew_git.rc == 3 %}No Infinitary agent file
+      at {{ crew_git_agent }}, which names the copy of Infinitary whose Git crew shells run. Check that the Mac has joined
+      Infinitary.{% else %}The Infinitary agent file at {{ crew_git_agent }} could not be read as one that starts an
+      app.{% endif %} Crew signing was not changed.
+  when: crew_git.rc != 0
+
+- name: Run Git as a crew shell does
+  ansible.builtin.set_fact:
+    crew_git_environment:
+      PATH: "{{ crew_git.stdout_lines[0] }}/git-bin:/usr/bin:/bin:/usr/sbin:/sbin"
+      INFINITARY_GIT_DIR: "{{ crew_git.stdout_lines[1] }}"
+      CREW_GIT: "{{ crew_git.stdout_lines[0] }}/git-bin/git"

@@ -81,7 +81,7 @@ A change to the recipe ends every standing grant for it.
 The firewall also lets the time service send NTP, lets root and apt fetch updates, and lets the service
 look up names through the local resolver. A lookup leaves the machine, so it stays a way to send data.
 
-Proxmox's nightly backup leaves this VM's disk out. Rebuild the VM; never restore it or roll it back
+Rebuild the VM; never restore it or roll it back
 to a snapshot, because both bring back the token and revoked grants.
 
 `provision` checks the certificate of the configured Proxmox API address before it sends the password; its `provision.tf` fixes that check on. Before

@@ -147,4 +147,4 @@ const whySyncCannotUse = async (
   }
 }
 
-export { syncBuckets, whySyncCannotUse }
+export { backblazeAddress, syncBuckets, syncCapabilities, whySyncCannotUse }

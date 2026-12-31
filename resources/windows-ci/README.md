@@ -19,7 +19,6 @@ from its neighbours.
 | Disk    | 80 GiB on the storage you name. It must take snapshots                    |
 | Network | `vmbr0`, VLAN 50, `192.168.50.20/24`, gateway `192.168.50.1`, public DNS  |
 | Power   | Does not start with the node. Left shut down after `deploy` and `refresh` |
-| Backup  | Left out of the nightly PBS job                                           |
 | Access  | SSH with keys, as `ciadmin`, from the MacBook Pro and firstmate. No RDP   |
 
 The fixed values are in [`scripts/vm.ts`](scripts/vm.ts). The job's user, the runner folder and the
@@ -200,9 +199,9 @@ those machines' provision or deploy targets prerequisites. The steps below are s
 
 1. Join the second node to the cluster, and apply the CI network, as in the
    [`k8s-ci` run order](../k8s-ci/README.md#run-order).
-2. The operator runs `OP_VAULT=home-ops yarn nx run pve:deploy`, so that the nightly PBS job leaves VM
-   `30400` out. Then read the job back on pve-next:
-   `sudo pvesh get /cluster/backup/daily-pbs --output-format json` must list `30400` in `exclude`.
+2. The operator runs `OP_VAULT=home-ops yarn nx run pve:deploy`, so that the nightly PBS job is set as the operator checklist says.
+   Then read the job back on pve-next:
+   `sudo pvesh get /cluster/backup/daily-pbs --output-format json` must match the expected result that the operator checklist keeps in the Home Ops private space.
 3. Save a spare Windows 11 Pro product key in the 1Password item `windows-ci`, field `product-key`.
    A key that was used before can fail to activate.
 4. `OP_VAULT=home-ops yarn nx run resource-windows-ci:provision --diskStorage=<storage>`. On the node,

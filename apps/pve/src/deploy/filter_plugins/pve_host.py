@@ -309,6 +309,16 @@ def gpu_check_lines(checks):
     return lines
 
 
+def new_drive_answer(result):
+    """What the program that finds the new drive printed (scripts/bin/home-ops-disk-sync-node.py), or nothing when that is no
+    whole answer or the program failed after it. It ends with 1 when it stopped, and with 0 after any other answer."""
+    try:
+        answer = json.loads(result.get("stdout") or "{}")
+    except ValueError:
+        return {}
+    return answer if isinstance(answer, dict) and result.get("rc") == int("stopped" in answer) else {}
+
+
 REDACTION = "***"
 # A command's error text can run long; the first part holds the cause.
 MAX_ERROR_LENGTH = 600
@@ -379,6 +389,7 @@ class FilterModule:
             "gpu_state_report": gpu_state_report,
             "gpu_checks": gpu_checks,
             "gpu_check_lines": gpu_check_lines,
+            "new_drive_answer": new_drive_answer,
             "redact": redact,
             "ifreload_check_passed": ifreload_check_passed,
         }

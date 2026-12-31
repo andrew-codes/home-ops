@@ -80,19 +80,21 @@ def items():
             "pbs": {"ip": "192.0.2.50", "username": "root", "password": "correct horse {{ 7*7 }} battery",
                     "backup-username": "backup", "backup-password": "staple'd-$(touch x)-forever", "ssh-host-key": public},
             "andrew-mbp": {"public-key": public},
-            "truenas": {"ip": "192.0.2.20"},
+            "truenas": {"ip": "192.0.2.20", "b2-key-id": "005" + "a1" * 6 + "0000000003"},
+            "velero": {"key-id": "005" + "a1" * 6 + "0000000004"},
             "nut": {"monitor-username": "monitor", "monitor-password": "ups-watcher-9931"},
             "k8s-firstmate-readonly": {"kubeconfig": KUBECONFIG},
             "mac-mini": {"ip": "192.0.2.60", "username": "operator"},
             "windows-dev": {"ip": "192.0.2.70", "repository-path": "git/design-project.git"},
             "mac-mini-firstmate-ssh": {"host-key": mac_public, "public key": mac_public, "private key": mac_private},
+            "mac-mini-crew-signing": {"private-key": mac_private, "public-key": mac_public},
             "firstmate-vm": {"public": public, "ip": "192.0.2.5"},
             # What vm-plan reads.
             "proxmox": {"nameserver": "192.0.2.1"},
             "proxmox-ssh-key": {"public": public},
             "dev-ssh-key": {"public": public},
             "terraform-state": {"bucket": "stand-in-states", "s3-url": "https://s3.us-west-004.backblazeb2.com",
-                                "key-id": "004standinkeyid", "application-key": "K004standInApplicationKey"},
+                                "key-id": "005" + "a1" * 6 + "0000000005", "application-key": "K004standInApplicationKey"},
         },
         # The second vault the account sees; no job reads it.
         "agents": {},
@@ -110,6 +112,9 @@ def items():
                     "pihole2", "gaming-pc", "pbs"):
         found[machine + "-firstmate-ssh"] = {"public key": machine_public, "private key": machine_private,
                                              "host-key": key_pair(machine + "-host")[1]}
+    # The backup server has a key of its own, so a job that signs in to it and the NAS has to load both.
+    pbs_private, pbs_public = key_pair("backup-server")
+    found["pbs-firstmate-ssh"].update({"public key": pbs_public, "private key": pbs_private})
     del found["proxmox-firstmate-ssh"]["host-key"]
     # Each node has a host key of its own, so a job that pins one node's for the other shows.
     found["proxmox-firstmate-ssh"].update({"host-key-pve-next": machine_public,
@@ -293,9 +298,9 @@ OBSERVE = r'''op() {
 '''
 
 
-# In place of home-ops-pve-read.py and home-ops-disk-sync.py, which home-ops-pve-read.test.sh and
-# home-ops-disk-sync.test.sh run for real: records what the job hands it.
-PVE_READ = r'''
+# In place of home-ops-pve-read.py, home-ops-disk-sync.py and home-ops-b2-key-ids.py, which home-ops-pve-read.test.sh,
+# home-ops-disk-sync.test.sh and auto-b2-key-ids.test.py run for real: records what the job hands them.
+RECORD_READ = r'''
 import os
 exec(open("/fixture/bin/record.py").read())
 record(files={name: open(value).read() for name, value in os.environ.items()
@@ -387,8 +392,8 @@ class Harness(unittest.TestCase):
                      "home-ops-router-mac.py"):
             shutil.copy("/source/bin/" + name, REPO / "scripts/bin" / name)
         (REPO / "scripts/bin/home-ops-b2-read.py").write_text(B2_READ)
-        for name in ("home-ops-pve-read.py", "home-ops-disk-sync.py"):
-            (REPO / "scripts/bin" / name).write_text(PVE_READ)
+        for name in ("home-ops-pve-read.py", "home-ops-disk-sync.py", "home-ops-b2-key-ids.py"):
+            (REPO / "scripts/bin" / name).write_text(RECORD_READ)
         unused = "#!/bin/sh\nexit 1\n"
         for path, text in ((STORE / "op", OP), (Path("/opt/homebrew/bin/op"), OP), (NODE_PROGRAM, NODE), (STAND_IN_KUBECTL, KUBECTL),
                            (STORE / "ansible-playbook", unused), (STORE / "ansible-galaxy", unused), (STORE / "go", unused),
@@ -446,7 +451,7 @@ class Harness(unittest.TestCase):
         titles = {name: list(found) for name, found in vaults.items()}
         private = [vaults["home-ops"][item]["private key"].splitlines()[1]
                    for item in ("pihole-phone-ssh", "mac-mini-firstmate-ssh", "pbs-firstmate-ssh", "proxmox-firstmate-ssh",
-                                "windows-ci-firstmate-ssh", "k8s-ci-firstmate-ssh")]
+                                "windows-ci-firstmate-ssh", "k8s-ci-firstmate-ssh", "truenas-firstmate-ssh")]
         data = {"token": TOKEN, "vaults": vaults, "titles": titles, "private": private,
                 "markers": [TOKEN, *private, APP_KEY_TEXT.splitlines()[1], "c3RhbmQtaW4ta3ViZWNvbmZpZy10b2tlbg", "Harbor $7", "correct horse"]}
         if change:
@@ -683,12 +688,46 @@ class Jobs(WindowsCiJobs, Harness):
                         # The check asks its machine for its name over one sign-in, and nothing else.
                         self.assertEqual([child["argv"][-1] for child in self.seen()], ["hostname"])
                     if entry.get("sshKeys"):
-                        keys = [data["vaults"]["home-ops"][reference.split("/")[3]]["public key"].split()[1]
-                                for reference in entry["sshKeys"]]
-                        self.assertEqual(sorted(line.split()[1] for line in child["agent"].splitlines()), sorted(keys))
+                        items = [reference.split("/")[3] for reference in entry["sshKeys"]]
+                        keys = [data["vaults"]["home-ops"][item]["public key"].split()[1] for item in items]
+                        # ssh-agent holds a key once, however many of the items share it.
+                        self.assertEqual(sorted(line.split()[1] for line in child["agent"].splitlines()), sorted(set(keys)))
                     else:
                         self.assertIsNone(child["agent"])
                 self.assertNoAgent()
+
+    # HOO-1328: the NAS's key is found by comparing key IDs only, those 1Password holds included.
+    def test_requested_the_key_id_job_gets_each_saved_key_id_in_its_own_variable(self):
+        data = self.reset()
+        code, receipt = self.run_job("truenas:b2-key-ids", *self.inputs("truenas:b2-key-ids"))
+        self.assertEqual((code, receipt["STAGE"], receipt["CHANGES"]), (0, "OK", "no"), receipt)
+        [child] = self.seen()
+        home = data["vaults"]["home-ops"]
+        for name, item, field in (("HOME_OPS_B2_TRUENAS_KEY_ID", "truenas", "b2-key-id"),
+                                  ("HOME_OPS_B2_VELERO_KEY_ID", "velero", "key-id"),
+                                  ("HOME_OPS_B2_TERRAFORM_KEY_ID", "terraform-state", "key-id")):
+            self.assertEqual(child["env"][name], home[item][field])
+
+    # HOO-1363: "The rebuild saves it, and the next deploy goes on". The key-ID job reads the NAS and the backup server,
+    # whose older host key copies nothing can edit.
+    def test_requested_the_key_id_job_pins_each_machine_to_the_key_a_rebuild_saved(self):
+        rebuilt = {machine: key_pair(machine + "-rebuilt")[1] for machine in ("truenas", "pbs")}
+        for case, own in (("the keys a rebuild saved", rebuilt), ("no key in either machine's own item", {})):
+            with self.subTest(case):
+                def change(data):
+                    for machine in ("truenas", "pbs"):
+                        data["vaults"]["home-ops"][machine].pop("ssh-host-key", None)
+                        if machine in own:
+                            data["vaults"]["home-ops"][machine]["ssh-host-key"] = own[machine]
+
+                home = self.reset(change)["vaults"]["home-ops"]
+                code, receipt = self.run_job("truenas:b2-key-ids", *self.inputs("truenas:b2-key-ids"))
+                self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+                [child] = self.seen()
+                for machine, name in (("truenas", "HOME_OPS_CHECK_KNOWN_HOSTS"), ("pbs", "HOME_OPS_PBS_KNOWN_HOSTS")):
+                    trusted = own.get(machine, home[machine + "-firstmate-ssh"]["host-key"])
+                    self.assertEqual(child["files"][name].split(),
+                                     [home[machine]["ip"], *trusted.split()[:2]])
 
     # HOO-1145: the move's reads on the Proxmox nodes sign in with firstmate's key, each node only to its saved host
     # key.
@@ -870,17 +909,36 @@ class Jobs(WindowsCiJobs, Harness):
 
     # HOO-1197: "the launcher writes a pinned known_hosts", and the Mac mini's targets have to accept that file.
     def test_requested_a_mac_mini_job_gets_that_machines_host_key_and_identity(self):
-        for job in ("mac-mini:deploy-crew-tools", "mac-mini:verify", "mac-mini:deploy-repository",
-                    "mac-mini:verify-repository"):
+        parts = {"mac-mini:deploy-crew-tools": "--part=crew-tools",
+                 "mac-mini:deploy-crew-signing": "--part=crew-signing", "mac-mini:deploy-repository": "--part=repository",
+                 "mac-mini:verify-repository": "--part=verify-repository", "mac-mini:verify": None}
+        crew = "op://home-ops/mac-mini-crew-signing/"
+        windows = ["op://home-ops/windows-dev/ip", "op://home-ops/windows-dev/repository-path"]
+        unlisted = "op://home-ops/unifi/password"
+        for job, part in parts.items():
             with self.subTest(job=job):
-                self.reset()
+                # Each job asks for both halves of the signer, the repository's Windows fields and a field of another
+                # system, whatever it lists.
+                data = self.reset(also_read=[crew + "private-key", crew + "public-key", *windows, unlisted])
                 code, receipt = self.run_job(job, *self.inputs(job))
                 self.assertEqual(code, 0, receipt)
                 [child] = self.seen()
                 public = self.items["home-ops"]["mac-mini-firstmate-ssh"]["public key"].rsplit(" ", 1)[0]
                 self.assertEqual(child["files"], {"HOME_OPS_KNOWN_HOSTS": "192.0.2.60 %s\n" % public,
                                                   "HOME_OPS_IDENTITY": public + "\n"})
-                self.assertEqual("--part=crew-tools" in child["argv"], job == "mac-mini:deploy-crew-tools")
+                self.assertEqual([word for word in child["argv"] if word.startswith("--part=")],
+                                 [part] if part else [])
+                # The crew's signing key goes to the signing job alone.
+                for field in ("private-key", "public-key"):
+                    held = data["vaults"]["home-ops"]["mac-mini-crew-signing"][field]
+                    self.assertTrue(child["reads"][crew + field] ==
+                                    (held if job == "mac-mini:deploy-crew-signing" else None), field)
+                # The private repository's address and path go to the two repository jobs alone.
+                for reference in windows:
+                    held = data["vaults"]["home-ops"]["windows-dev"][reference.rsplit("/", 1)[1]]
+                    self.assertEqual(child["reads"][reference], held if part and part.endswith("repository") else None,
+                                     reference)
+                self.assertIsNone(child["reads"][unlisted])
 
     # HOO-1197: "A job cannot use files another crew task handed over ... Pin each to a reviewed checksum and refuse
     # the job when one is absent or differs."

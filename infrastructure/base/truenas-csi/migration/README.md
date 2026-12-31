@@ -6,17 +6,17 @@ Scripts the captain runs, one volume at a time, to move every PVC from the Synol
 
 ## The scripts
 
-| Script                                                             | What it does                                                                                                                                                                                                                                |
-| ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [`measure.sh`](measure.sh)                                         | Read-only `du` pod per PVC. The NFS metrics show the whole Synology volume, so this is the only real size                                                                                                                                   |
-| [`preflight.sh`](preflight.sh)                                     | Read-only checks: cluster, classes, data fits the target, backup gate, `pg_dump` freshness                                                                                                                                                  |
-| [`portal-cutover.sh`](portal-cutover.sh)                           | Moves every iSCSI session to the storage network: status (no cable), preflight, controller restart, canary, recycle, verify (cables). See the [driver README](../README.md#moving-iscsi-to-the-storage-network)                             |
-| [`velero-gate.sh`](velero-gate.sh)                                 | Read-only: Velero is on, storage is Available, and a first moved volume really reached the bucket                                                                                                                                           |
-| [`migrate-volume.sh`](migrate-volume.sh)                           | The move itself, in phases                                                                                                                                                                                                                  |
-| [`volumes.sh`](volumes.sh)                                         | The table of units: PVCs, Flux Kustomization, workload, backup scope                                                                                                                                                                        |
-| [`jobs/copy.sh`](jobs/copy.sh), [`jobs/verify.sh`](jobs/verify.sh) | What runs inside the copy and the verify Job                                                                                                                                                                                                |
-| [`tests/migration.test.sh`](tests/migration.test.sh)               | Offline tests with stubs for `kubectl`, `ssh` and `op`                                                                                                                                                                                      |
-| [`tests/flux-pause.test.sh`](tests/flux-pause.test.sh)             | Offline: both scripts against a stub `kubectl` that plays Flux. Nothing starts an app that a script has stopped                                                                                                                             |
+| Script                                                             | What it does                                                                                                                                                                                                    |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [`measure.sh`](measure.sh)                                         | Read-only `du` pod per PVC. The NFS metrics show the whole Synology volume, so this is the only real size                                                                                                       |
+| [`preflight.sh`](preflight.sh)                                     | Read-only checks: cluster, classes, data fits the target, backup gate, `pg_dump` freshness                                                                                                                      |
+| [`portal-cutover.sh`](portal-cutover.sh)                           | Moves every iSCSI session to the storage network: status (no cable), preflight, controller restart, canary, recycle, verify (cables). See the [driver README](../README.md#moving-iscsi-to-the-storage-network) |
+| [`velero-gate.sh`](velero-gate.sh)                                 | Read-only: Velero is on, storage is Available, and a first moved volume really reached the bucket                                                                                                               |
+| [`migrate-volume.sh`](migrate-volume.sh)                           | The move itself, in phases                                                                                                                                                                                      |
+| [`volumes.sh`](volumes.sh)                                         | The table of units: PVCs, Flux Kustomization, workload, backup scope                                                                                                                                            |
+| [`jobs/copy.sh`](jobs/copy.sh), [`jobs/verify.sh`](jobs/verify.sh) | What runs inside the copy and the verify Job                                                                                                                                                                    |
+| [`tests/migration.test.sh`](tests/migration.test.sh)               | Offline tests with stubs for `kubectl`, `ssh` and `op`                                                                                                                                                          |
+| [`tests/flux-pause.test.sh`](tests/flux-pause.test.sh)             | Offline: both scripts against a stub `kubectl` that plays Flux. Nothing starts an app that a script has stopped                                                                                                 |
 
 Every script prints `PASS:` or `FAIL:` per check and a last `PASS:` or `FAIL:` line, exits 1 on a failure, reads the cluster to see what is done already, and can be started again. `--dry-run` prints each change instead of making it. `--yes` skips the confirmation. State (the old PV name, the NFS path, the saved replica counts, the copy logs) is kept in `~/.local/state/home-ops-volume-migration/` (`MIGRATE_STATE_DIR`), outside git.
 
@@ -24,23 +24,23 @@ Every script prints `PASS:` or `FAIL:` per check and a last `PASS:` or `FAIL:` l
 
 One PR per unit. Merge and run them in this order, each one only after the previous finished. Every PR needs the first one (the scripts) on `main`.
 
-| #   | Unit                               | PVCs                                                                  | Velero scope                       |
-| --- | ---------------------------------- | --------------------------------------------------------------------- | ---------------------------------- |
-| 1   | (scripts and docs)                 | none                                                                  |                                    |
-| 2   | `remodel-gallery-captures`         | `remodel-gallery-captures` 100Gi to 50Gi                              |                                    |
-| 3   | `grafana`                          | `grafana` 1Gi (Helm release)                                          |                                    |
-| 4   | `asset-catalog-data`               | `asset-catalog-data` 500Gi                                            |                                    |
-|     | **Captain turns Velero on**        | bucket, 1Password, sealed secrets, PR removing `suspend`              |                                    |
-| 5   | `ps5-config`                       | `ps5-config` 1Gi                                                      | yes                                |
-| 6   | `couch-colors`                     | `couch-colors-data` 500Gi to 10Gi, `couch-colors-votes`               | yes (votes)                        |
-| 7   | `homebox-data`                     | `homebox-data` 10Gi                                                   | yes                                |
-| 8   | `golinks-data`                     | `golinks-data` 60Gi                                                   | yes                                |
-| 9   | `victoria-logs-data`               | `victoria-logs-data` 50Gi                                             |                                    |
-| 10  | `victoria-metrics-data`            | `victoria-metrics-data` 200Gi                                         |                                    |
-| 11  | `mqtt-data`                        | `mqtt-data` 5Gi                                                       | yes                                |
-| 12  | `zwave`                            | `zwave` 5Gi                                                           | yes                                |
-| 13  | `home-assistant-config`            | `home-assistant-config` 150Gi, a static NFS PV on TrueNAS (see below) | no (ZFS snapshots and replication) |
-| 14  | `home-assistant-postgres`          | `data-home-assistant-postgres-0` 20Gi (local PV)                      | no (`pg_dump`)                     |
+| #   | Unit                        | PVCs                                                                  |
+| --- | --------------------------- | --------------------------------------------------------------------- |
+| 1   | (scripts and docs)          | none                                                                  |
+| 2   | `remodel-gallery-captures`  | `remodel-gallery-captures` 100Gi to 50Gi                              |
+| 3   | `grafana`                   | `grafana` 1Gi (Helm release)                                          |
+| 4   | `asset-catalog-data`        | `asset-catalog-data` 500Gi                                            |
+|     | **Captain turns Velero on** | bucket, 1Password, sealed secrets, PR removing `suspend`              |
+| 5   | `ps5-config`                | `ps5-config` 1Gi                                                      |
+| 6   | `couch-colors`              | `couch-colors-data` 500Gi to 10Gi, `couch-colors-votes`               |
+| 7   | `homebox-data`              | `homebox-data` 10Gi                                                   |
+| 8   | `golinks-data`              | `golinks-data` 60Gi                                                   |
+| 9   | `victoria-logs-data`        | `victoria-logs-data` 50Gi                                             |
+| 10  | `victoria-metrics-data`     | `victoria-metrics-data` 200Gi                                         |
+| 11  | `mqtt-data`                 | `mqtt-data` 5Gi                                                       |
+| 12  | `zwave`                     | `zwave` 5Gi                                                           |
+| 13  | `home-assistant-config`     | `home-assistant-config` 150Gi, a static NFS PV on TrueNAS (see below) |
+| 14  | `home-assistant-postgres`   | `data-home-assistant-postgres-0` 20Gi (local PV)                      |
 
 `control4-licenses-data` has no row: its volume was made on `truenas-iscsi`, after the move. It is in the `MADE_ON_ISCSI` list of [`volumes.sh`](volumes.sh), so `portal-cutover.sh` recycles it and `migrate-volume.sh` refuses it. When you add another app with a `truenas-iscsi` volume, give it a unit there and add it to that list. Otherwise `recycle all` leaves its volume on the old portal, and `verify` fails.
 
@@ -90,7 +90,7 @@ Merge the PR of `grafana` before the script runs and Flux upgrades the release a
 
 ### Home Assistant config (static NFS volume on TrueNAS)
 
-`home-assistant-config` is the one volume that stays NFS, because Home Assistant and the one-off migrate Job share it. It moves from the Synology to the fixed dataset `fast/nfs/home-assistant-config` on TrueNAS, which the [apps/truenas play](../../../../apps/truenas/README.md) creates and shares (NFS for the node, SMB for the captain, with its own daily snapshot task and the `fast/nfs` replication). The cluster side is a static PV (`home-assistant-config-truenas`, Retain, `storageClassName: ""`) and the same-named PVC bound to it by `volumeName`, both in `deployments/base/home-assistant/volumes.yaml`. It is not in the Velero scope: its backup is the ZFS snapshots and their replication.
+`home-assistant-config` is shared by Home Assistant and the one-off migrate Job. It moves from the Synology to the fixed dataset `fast/nfs/home-assistant-config` on TrueNAS, which the [apps/truenas play](../../../../apps/truenas/README.md) creates and shares (NFS for the node, SMB for the captain, with its own daily snapshot task and the `fast/nfs` replication). The cluster side is a static PV (`home-assistant-config-truenas`, Retain, `storageClassName: ""`) and the same-named PVC bound to it by `volumeName`, both in `deployments/base/home-assistant/volumes.yaml`.
 
 Run the TrueNAS play first (tag `home-assistant-config`). The volume holds about 73 GiB of config and history, so the PV and PVC ask for 150Gi, which clears the preflight's 25% headroom check, and the dataset quota is 150 GiB; the play raises the quota of an existing dataset to that and never lowers it. The unit works as the others, with these differences: `swap` applies the PV before the PVC and then mounts the export with a short pod, so a missing dataset or share fails there and not as a stuck copy; `copy` runs `rsync -aH` without ACLs and xattrs, because the dataset uses NFSv4 ACLs; `preflight` checks the dataset and both shares over `TRUENAS_SSH` when it is set. Home Assistant stops for the copy. Do it before the database, in the same maintenance window if you like.
 
@@ -100,7 +100,7 @@ Run the TrueNAS play first (tag `home-assistant-config`). The volume holds about
 
 ## Backup gate
 
-Velero only snapshots PVCs on `truenas-iscsi`, so offsite coverage of a volume starts after it moves. `velero-gate.sh` runs inside the preflight of every Velero-scope unit. It needs Velero on and the storage location Available. Once one labelled PVC is on iSCSI it also needs a Completed DataUpload for it, so the next volume cannot move before the first one reached the bucket. The old NFS volume stays as the copy until you remove it by hand. Before then the nightly TrueNAS snapshot of `fast/k8s` and its replication to `tank/replicas/fast-k8s` hold the data.
+`velero-gate.sh` runs inside the preflight of every Velero-scope unit. It needs Velero on and the storage location Available. Once one labelled PVC is on iSCSI it also needs a Completed DataUpload for it, so the next volume cannot move before the first one reached the bucket. The old NFS volume stays as the copy until you remove it by hand. Before then the nightly TrueNAS snapshot of `fast/k8s` and its replication to `tank/replicas/fast-k8s` hold the data.
 
 ## Rollback
 

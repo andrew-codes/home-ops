@@ -197,18 +197,21 @@ const withHost = async <T>(
     "The Mac's admin account",
   )
   const keysFile = options?.sshPublicKeysFile as string | undefined
-  const keys = await readKeys(configurationApi, keysFile)
+  const job = jobLogin()
+  // A scoped deploy writes no authorized_keys and a job signs in with its own key, so a job's part
+  // deploy reads no operator key and waits on none of their fields.
+  const unkeyed = knownHostOnly && job !== undefined
+  const keys = unkeyed ? [] : await readKeys(configurationApi, keysFile)
   // The play writes authorized_keys exactly, so a list without this line removes the key. A run
   // given a keys file may have no way into 1Password, so it takes the line from the Mac instead.
-  let restrictedKeys: ReadonlyArray<string> | "held" = "held"
-  if (!keysFile) {
+  let restrictedKeys: ReadonlyArray<string> | "held" = unkeyed ? [] : "held"
+  if (!keysFile && !unkeyed) {
     const firstmate = await firstmateKeyLine(
       configurationApi.get as (name: string) => Promise<string>,
       "mac-mini",
     )
     restrictedKeys = firstmate === undefined ? [] : [firstmate]
   }
-  const job = jobLogin()
   return connectHost(
     {
       ip,

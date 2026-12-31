@@ -1,0 +1,21 @@
+---
+- name: Restore the crew signing configuration
+  ansible.builtin.import_tasks: ../crew-signing.yml
+
+# A job that changes something returns only its receipt, so this line is how a run from firstmate says whether the
+# key was already in place. The launcher takes no dot and no colon into a receipt. It is written by a lookup, which
+# runs on this computer: a delegated task would not, since the deploy's connection settings are extra variables and
+# apply to the delegated host too.
+- name: Note in the job's receipt whether crew signing changed
+  ansible.builtin.set_fact:
+    crew_signing_noted: >-
+      {{ lookup('ansible.builtin.pipe',
+                'echo ' ~ ({'CHANGED': 'crew signing was changed',
+                            'SETTINGS': 'crew signing key was already in place and its Git settings changed',
+                            'UNCHANGED': 'crew signing was already in place'}[crew_signing_setup.stdout] | quote)
+                ~ ' >> "$HOME_OPS_NOTES"') }}
+  when: lookup('ansible.builtin.env', 'HOME_OPS_NOTES') | length > 0 and crew_signing_key | default('') | length > 0
+
+- name: Check the crew signing configuration
+  ansible.builtin.import_tasks: ../verify-crew-signing.yml
+  when: crew_signing_key | default('') | length > 0
