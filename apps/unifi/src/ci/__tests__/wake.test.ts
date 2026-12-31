@@ -8,7 +8,7 @@ import {
   type LookupFunction,
 } from "node:net"
 
-import { connectOnce } from "../wake"
+import { connectOnce, nodeReach } from "../wake"
 
 const listen = async () => {
   let connections = 0
@@ -72,6 +72,22 @@ test("goes to port 22 and gives up on a node that never answers", async () => {
     expect(JSON.stringify(asked)).toContain('"port":22,')
   })
 }, 4_000)
+
+// The reach the job itself is given, not a stand-in's.
+test("the job connects to the node's port 22 and waits between reads", async () => {
+  await watched(async (_opened, asked) => {
+    await nodeReach.connect("127.0.0.1")
+
+    expect(JSON.stringify(asked)).toContain('"port":22,')
+    expect(JSON.stringify(asked)).toContain('"host":"127.0.0.1"')
+  })
+  const started = performance.now()
+
+  await nodeReach.pause(200)
+
+  // A timer may fire a millisecond early.
+  expect(performance.now() - started).toBeGreaterThanOrEqual(199)
+}, 6_000)
 
 test("gives a late lookup no new time", async () => {
   await watched(async (opened) => {
