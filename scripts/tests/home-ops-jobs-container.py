@@ -98,7 +98,8 @@ def items():
         "agents": {},
     }
     # What the set-up command saves, and the addresses and names each machine's check reads beside it. One key
-    # pair stands for all of them; the Mac mini keeps the pair its deploy jobs sign in with.
+    # pair signs in to all of them; the Mac mini keeps the pair its deploy jobs sign in with. Each item has a host key
+    # of its own, so a job that takes one from another item shows.
     found = vaults["home-ops"]
     for title, fields in (("pve-next", {"host": "192.0.2.41", "password": "Lantern-orchard-88"}), ("windows-dev", {"ip": "192.0.2.61", "username": "dev"}),
                           ("tailscale", {"ip": "192.0.2.63"}), ("truenas", {"username": "truenas-admin"}),
@@ -108,7 +109,7 @@ def items():
     for machine in ("proxmox", "k8s-ci", "windows-ci", "windows-dev", "k8s-main", "k8s-main-storage", "tailscale", "truenas",
                     "pihole2", "gaming-pc", "pbs"):
         found[machine + "-firstmate-ssh"] = {"public key": machine_public, "private key": machine_private,
-                                             "host-key": machine_public}
+                                             "host-key": key_pair(machine + "-host")[1]}
     del found["proxmox-firstmate-ssh"]["host-key"]
     # Each node has a host key of its own, so a job that pins one node's for the other shows.
     found["proxmox-firstmate-ssh"].update({"host-key-pve-next": machine_public,
@@ -585,6 +586,18 @@ class WindowsCiJobs:
                 keys = [*public.values(), control_public] if probe else public.values()
                 self.assertEqual(loaded, sorted(keys) if guest_job else [public["proxmox-firstmate-ssh"]])
                 self.assertEqual(child["held"], [])
+
+    # HOO-1363: "The rebuild saves it, and the next deploy goes on". The probe's second login on k8s-main is an item of
+    # its own, and one made earlier still holds the host key of that day.
+    def test_requested_the_probe_holds_its_storage_login_to_the_key_a_deploy_of_k8s_main_trusts(self):
+        rebuilt, older = key_pair("rebuilt")[1], self.items["home-ops"]["k8s-main-firstmate-ssh"]["host-key"]
+        for case, own, trusted in (("the key a rebuild saved", {"ssh-host-key": rebuilt}, rebuilt),
+                                   ("no key in the machine's own item", {}, older)):
+            with self.subTest(case):
+                self.reset(lambda data: data["vaults"]["home-ops"]["k8s"].update(own))
+                _, child = self.run_windows("windows-ci:probe")
+                self.assertEqual([line.split()[1:] for line in child["files"]["HOME_OPS_KNOWN_HOSTS"].splitlines()
+                                  if line.startswith("192.0.2.30 ")], [trusted.split()[:2]])
 
     def test_requested_only_deploy_reset_is_handed_the_app_key(self):
         reference = "op://home-ops/arc-github-app/github_app_private_key"
