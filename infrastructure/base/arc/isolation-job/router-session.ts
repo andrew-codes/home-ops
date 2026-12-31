@@ -25,7 +25,7 @@ interface RouterConfig {
 class Unproven extends Error {
   constructor(
     message: string,
-    /** Names from rules.json only. */
+    /** Names from rule-names.json only. */
     readonly failed: string[] = [],
     readonly unchecked: string[] = [],
   ) {

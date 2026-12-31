@@ -1,6 +1,5 @@
-// Intent (bug fix): unifi:ci-verify failed on the router with "policyRule is not
-// a function", because the loader the job uses took a .json file for the module
-// of the same name.
+// Intent (bug fix): unifi:ci-verify judges every router rule under the loader
+// its job uses, not only under Jest.
 import { spawnSync } from "child_process"
 import path from "path"
 
