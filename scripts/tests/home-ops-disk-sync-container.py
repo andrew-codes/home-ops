@@ -6,6 +6,7 @@ after a review of that: "Drop the lock and rely on nobody else using the new dri
 missing result fails". The node's sshd is the stand-in of home-ops-pve-read-container.py. The program on the node is the
 real one, on a loop device of the kernel's, whose identity a stand-in sysfs tells; a preloaded library stands for a slow
 or failing drive, and kills the program or puts another drive in its place at a chosen step."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 import errno
 import fcntl
@@ -960,15 +961,15 @@ class ThisComputer(unittest.TestCase):
     # Two runs can find what a third one left. When the second one comes to it, the number can be another run's.
     def test_a_loop_device_that_got_the_number_of_a_removed_one_stays(self):
         stale = self.leave_one()
-        second = threading.Thread(target=remove_left, args=([self.OVER],))
-        with alone():
-            second.start()
-            second.join(0.5)
-            self.assertTrue(second.is_alive(), "it did not wait for its turn")
-            clear(stale)
-            delete(stale)
-            self.assertEqual(self.add_idle([stale]), stale)
-        second.join()
+        with ThreadPoolExecutor(1) as pool:
+            with alone():
+                second = pool.submit(remove, stale, self.OVER)
+                with self.assertRaises(TimeoutError, msg="it did not wait for its turn"):
+                    second.result(0.5)
+                clear(stale)
+                delete(stale)
+                self.assertEqual(self.add_idle([stale]), stale)
+            second.result()
         self.assertTrue(there(stale))
 
     def test_a_loop_device_that_cannot_be_removed_is_an_error(self):
