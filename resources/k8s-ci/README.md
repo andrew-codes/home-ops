@@ -128,13 +128,10 @@ back, run `destroy`, then `provision` and `deploy`.
 
 ## Backups and rebuilds
 
-The nightly PBS job in [`apps/pve`](../../apps/pve/README.md#6-backup-job-tasksbackup-jobyml) leaves
-this VM out. The job on the Proxmox host changes at the next `deploy` of pve-next.
-
 `yarn nx run resource-k8s-ci:destroy` removes the VM and its kubeconfig. It stops if the Terraform state
 (key `k8s-ci/terraform.tfstate`) tracks anything else, or if its destroy plan reaches any other guest. The template stays for the next `provision`.
 
-The disk is the only copy of the cluster's data. A rebuilt cluster has a new sealing key. After a
+A rebuilt cluster has a new sealing key. After a
 rebuild, save its certificate with `yarn nx run resource-sealed-secrets:provision --env=ci`, then
 seal every sealed secret of this cluster again.
 

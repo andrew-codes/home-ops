@@ -100,7 +100,7 @@ Run the TrueNAS play first (tag `home-assistant-config`). The volume holds about
 
 ## Backup gate
 
-Velero only snapshots PVCs on `truenas-iscsi`, so offsite coverage of a volume starts after it moves. `velero-gate.sh` runs inside the preflight of every Velero-scope unit. It needs Velero on and the storage location Available. Once one labelled PVC is on iSCSI it also needs a Completed DataUpload for it, so the next volume cannot move before the first one reached the bucket. The old NFS volume stays as the copy until you remove it by hand. Before then the nightly TrueNAS snapshot of `fast/k8s` and its replication to `tank/replicas/fast-k8s` hold the data.
+Velero only snapshots PVCs on `truenas-iscsi`, so a volume moves only after the gate passes. `velero-gate.sh` runs inside the preflight of every Velero-scope unit. It needs Velero on and the storage location Available. Once one labelled PVC is on iSCSI it also needs a Completed DataUpload for it, so the next volume cannot move before the first one reached the bucket. The old NFS volume stays as the copy until you remove it by hand. Before then the nightly TrueNAS snapshot of `fast/k8s` and its replication to `tank/replicas/fast-k8s` hold the data.
 
 ## Rollback
 

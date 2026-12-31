@@ -19,7 +19,6 @@ from its neighbours.
 | Disk    | 80 GiB on the storage you name. It must take snapshots                    |
 | Network | `vmbr0`, VLAN 50, `192.168.50.20/24`, gateway `192.168.50.1`, public DNS  |
 | Power   | Does not start with the node. Left shut down after `deploy` and `refresh` |
-| Backup  | Left out of the nightly PBS job                                           |
 | Access  | SSH with keys, as `ciadmin`, from the MacBook Pro and firstmate. No RDP   |
 
 The fixed values are in [`scripts/vm.ts`](scripts/vm.ts). The job's user, the runner folder and the
