@@ -5,17 +5,20 @@ drive its storage (apps/pve/src/deploy/vm-drive.yml). Prints one line of JSON.
     measure <seconds of each part> <MiB of load a second> <seconds for the look> <seconds for the test after it>
         <seconds of silence on stdin until it is ended>
               Times small synced writes as etcd makes them, first alone, then beside a steady load.
-    measured  Which drive a test measured to its end. Writes nothing.
-    which     Which drive is the new one, without opening it.
+    measured  Which drive a test measured to its end, and its `state` then. Writes nothing.
+    give <state> <command>
+              Runs the command when that drive is still in this state, with the drive's path in place of {}.
+    which     Which drive is the new one, and the path it has now.
 
 The drive is the one that calls itself a WD_BLACK SN850X of 2 TB. Linux gives the path and the number of a drive to
 whichever it finds there, so the drive is opened by its lasting identity, and asked for it again once it is held.
 
-`measure` and `measured` read the whole drive first. All of it has to read as zeros but the one place a test writes in,
-and that place too, unless it begins with the mark that a test left there on this very drive. So no byte that somebody
-else wrote is ever written over."""
+`measure` and `measured` read the whole drive first. Each byte has to be a zero, or one that a test of this very drive
+writes at that place. A test writes the same bytes each time, so its own bytes are told from all others, also after it was
+interrupted. Any other byte is somebody's, and then nothing is written."""
 from concurrent.futures import ThreadPoolExecutor
 import errno
+import hashlib
 import json
 import mmap
 import os
@@ -23,6 +26,7 @@ import re
 import select
 import signal
 import stat
+import subprocess
 import sys
 import threading
 import time
@@ -52,6 +56,8 @@ MARK_BYTES = 4096
 STARTED, MEASURED = 'started', 'measured to its end'
 # What one read of the look takes, and after how much it stops when something was found.
 LOOK_BYTES, LOOK_STRETCH = 4 * MIB, 256 * MIB
+# The seconds for a look at 2 TB. PCIe 3.0 lets it end in about 11 minutes.
+LOOK_LIMIT = 1500
 
 
 class Stopped(Exception):
@@ -65,6 +71,10 @@ def leave_with_the_connection(silent):
     while select.select([0], [], [], silent)[0] and os.read(0, 4096):
         pass
     os._exit(1)
+
+
+def number(device):
+    return '%d:%d' % (os.major(device.st_rdev), os.minor(device.st_rdev))
 
 
 def identity(number):
@@ -91,14 +101,18 @@ def new_drive():
     return found[0]
 
 
+def certain(device, wwid):
+    """Stops unless this is the drive with that identity. Its name can lead to another drive than when it was made, also to
+    one with the same path and number."""
+    if not stat.S_ISBLK(device.st_mode) or identity(number(device))[1] != wwid:
+        raise Stopped('the drive is another one now')
+
+
 def hold(wwid, access):
     """Opens the drive that has this identity, for this process alone. The kernel refuses it while a file system, LVM or
-    RAID has the drive or a partition of it, and refuses those until this process ends."""
+    RAID has the drive or a partition of it, and refuses those until the first of the two files is closed."""
     file = os.open(NAMES + wwid, access | os.O_EXCL)
-    held = os.fstat(file)
-    # The name can lead to another drive than when it was made, also to one with the same path and number.
-    if not stat.S_ISBLK(held.st_mode) or identity('%d:%d' % (os.major(held.st_rdev), os.minor(held.st_rdev)))[1] != wwid:
-        raise Stopped('the drive is another one now')
+    certain(os.fstat(file), wwid)
     # Past the page cache, or the look would fill the node's memory and each fdatasync of the small writes would write the
     # load out too.
     return file, os.open('/proc/self/fd/%d' % file, access | os.O_DIRECT)
@@ -108,7 +122,24 @@ def mark(wwid, state):
     return ('home-ops disk-sync test of %s: %s' % (wwid, state)).encode().ljust(MARK_BYTES, b'\0')
 
 
-def reads_as_zeros(direct, start, end):
+def pattern(wwid):
+    return hashlib.shake_256(wwid.encode()).digest(MIB)
+
+
+def of_a_test(wwid, came):
+    """Each byte that a test of this drive has in its place once it wrote all of it, with the mark of how far it came."""
+    return mark(wwid, came).ljust(MIB, b'\0') + pattern(wwid) * (AREA // MIB - 1)
+
+
+def zeros_or(ours, held):
+    if held == ours or held == bytes(len(held)):
+        return True
+    half = len(held) // 2
+    return half > 0 and zeros_or(ours[:half], held[:half]) and zeros_or(ours[half:], held[half:])
+
+
+def holds_only(direct, start, end, ours=None):
+    """Whether each byte from start to end is a zero, or the one of `ours` at that place."""
     zeros = bytes(LOOK_BYTES)
 
     def one_read(at):
@@ -117,7 +148,8 @@ def reads_as_zeros(direct, start, end):
         block = mmap.mmap(-1, LOOK_BYTES)
         if os.preadv(direct, [memoryview(block)[:length]], at) != length:
             raise Stopped('a read was cut short')
-        return block[:length] == zeros[:length]
+        held = block[:length]
+        return held == zeros[:length] or bool(ours) and zeros_or(ours[at - start:at - start + length], held)
 
     # Two at once: the drive reads for one while the other is compared, and 2 TB take half the time.
     with ThreadPoolExecutor(2) as pool:
@@ -125,16 +157,30 @@ def reads_as_zeros(direct, start, end):
                    for stretch in range(start, end, LOOK_STRETCH))
 
 
+def writes(direct):
+    """The sectors that anybody wrote on the drive and discarded since the node started, as the kernel counts them."""
+    # What still waits in the node's memory counts only once it is on its way to the drive.
+    os.fsync(direct)
+    with open(FACTS + number(os.fstat(direct)) + '/stat') as fact:
+        counts = fact.read().split()
+    return '%s %s' % (counts[6], counts[13])
+
+
 def look(direct, wwid):
-    """How far a test of this very drive came, or None on a drive that has nothing on it at all."""
+    """How far a test of this very drive came, or None on a drive that has nothing on it at all, and the count of writes
+    that stays the same as long as this is true."""
+    count = writes(direct)
     with mmap.mmap(-1, MARK_BYTES) as block:
         os.preadv(direct, [block], PLACE)
         came = next((state for state in (STARTED, MEASURED) if block[:] == mark(wwid, state)), None)
     size = os.lseek(direct, 0, os.SEEK_END)
-    if not (reads_as_zeros(direct, 0, PLACE) and reads_as_zeros(direct, PLACE + AREA, size)
-            and (came or reads_as_zeros(direct, PLACE, PLACE + AREA))):
+    if not (holds_only(direct, 0, PLACE) and holds_only(direct, PLACE + AREA, size)
+            and holds_only(direct, PLACE, PLACE + AREA, came and of_a_test(wwid, came))):
         raise Stopped('the drive is not blank')
-    return came
+    # A program that asks for no claim can write on the drive behind the place that is being read.
+    if writes(direct) != count:
+        raise Stopped('something wrote on the drive meanwhile')
+    return came, count
 
 
 def wait_until(due):
@@ -158,7 +204,7 @@ def pace(per_second):
         wait_until(began + 1 / per_second)
 
 
-def sync_times(file, log, start, seconds):
+def sync_times(file, ours, log, start, seconds):
     """The microseconds from when each sync was due until it was done.
 
     Each is one write and one flush of the drive, which is what the limit on a sync of etcd's log counts. A file system
@@ -168,14 +214,14 @@ def sync_times(file, log, start, seconds):
     From when it was due, not from its own start: while the drive stalls, the syncs that etcd would have asked for in
     that time wait too, and each of them counts. A time is never shorter than the fdatasync itself, which is what
     etcd's own metric holds."""
-    record = os.urandom(RECORD_BYTES)
     times = []
     for number in range(seconds * SYNCS_PER_SECOND):
         due = start + number / SYNCS_PER_SECOND
         wait_until(due)
         if time.perf_counter() >= start + seconds + LATE_SECONDS:
             break
-        write_whole(file, record, log + number * RECORD_BYTES)
+        at = log + number * RECORD_BYTES
+        write_whole(file, ours[at - PLACE:at - PLACE + RECORD_BYTES], at)
         os.fdatasync(file)
         times.append(int((time.perf_counter() - due) * 1000000))
     return times
@@ -203,40 +249,65 @@ def measure(seconds, mib_per_second, look_limit, limit, silent):
     file, direct = hold(wwid, os.O_RDWR)
     look(direct, wwid)
     signal.alarm(limit)
+    ours = of_a_test(wwid, STARTED)
     # On the drive before any other byte, so that whatever ends this test, the next one knows what it left.
-    write_whole(file, mark(wwid, STARTED), PLACE)
+    write_whole(file, ours[:MARK_BYTES], PLACE)
     os.fdatasync(file)
     # Into the page cache, or each small write would first read the rest of its block from the drive.
     for at in range(log, log + records, MIB):
         os.pread(file, MIB, at)
     block = mmap.mmap(-1, MIB)
-    block.write(os.urandom(MIB))
-    alone = sync_times(file, log, time.perf_counter(), seconds)
+    block.write(ours[MIB:2 * MIB])
+    alone = sync_times(file, ours, log, time.perf_counter(), seconds)
     with ThreadPoolExecutor(1) as pool:
         start = time.perf_counter()
         load = pool.submit(write_load, direct, block, area, start + seconds, pace(mib_per_second))
-        loaded = sync_times(file, log + records // 2, start, seconds)
+        loaded = sync_times(file, ours, log + records // 2, start, seconds)
         answer = {'alone': alone, 'loaded': loaded, 'load_bytes': load.result()}
     write_whole(file, mark(wwid, MEASURED), PLACE)
     os.fdatasync(file)
     return answer
 
 
-def which(wwid):
-    """The name that goes with the drive and the path that it has now."""
-    return {'name': NAMES + wwid, 'path': os.path.realpath(NAMES + wwid)}
-
-
-def measured():
+def which():
     wwid = new_drive()
-    if look(hold(wwid, os.O_RDONLY)[1], wwid) != MEASURED:
+    path = os.path.realpath(NAMES + wwid)
+    certain(os.stat(path), wwid)
+    return {'path': path}
+
+
+def state(wwid, count):
+    return '%s %s' % (wwid, count)
+
+
+def measured(look_limit=LOOK_LIMIT):
+    signal.alarm(look_limit)
+    wwid = new_drive()
+    came, count = look(hold(wwid, os.O_RDONLY)[1], wwid)
+    if came != MEASURED:
         raise Stopped('no test measured this drive')
-    return which(wwid)
+    return {'state': state(wwid, count), **which()}
+
+
+def give(seen, *command):
+    wwid = new_drive()
+    file, direct = hold(wwid, os.O_RDONLY)
+    if state(wwid, writes(direct)) != seen:
+        raise Stopped('this is not the drive that was read or something wrote on it since')
+    path = os.readlink('/proc/self/fd/%d' % direct)
+    # The command needs the drive for itself. The other file stays open until the command has ended: as long as anything has
+    # a drive open, Linux gives its path and its number to no other one.
+    os.close(file)
+    done = subprocess.run([path if word == '{}' else word for word in command], stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return {'status': done.returncode, 'said': done.stdout.strip()}
 
 
 def main(what, *settings):
     try:
-        answer = {'measure': measure, 'measured': measured, 'which': lambda: which(new_drive())}[what](*map(int, settings))
+        if what != 'give':
+            settings = map(int, settings)
+        answer = {'measure': measure, 'measured': measured, 'give': give, 'which': which}[what](*settings)
     except Stopped as reason:
         answer = {'stopped': str(reason)}
     except OSError as error:

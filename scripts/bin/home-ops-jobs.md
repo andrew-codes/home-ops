@@ -319,13 +319,15 @@ it does not end with `OK`, do not move `k8s-main`.
   drive it finds first, so the program opens the drive by its lasting identity and asks for that again once it has it.
 - No file system, LVM or RAID uses the drive or a partition of it. The kernel refuses the test otherwise, and refuses those
   the drive until the test ends.
-- The whole drive reads as zeros. One place of 80 MiB can hold something else, but only when it begins with the mark that an
-  earlier test left there on this same drive.
+- Each byte of the drive is a zero, or one that an earlier test of this same drive wrote there. Every test of a drive writes
+  the same bytes in the same place of 80 MiB, so the program knows them again, also after a test that was interrupted.
+- Nothing wrote on the drive while the program read it. The kernel counts the writes on each drive.
 
-So it never writes over data. A drive that was erased in a way that does not leave zeros counts as not blank, and the test
+So it does not write over data. A drive that was erased in a way that does not leave zeros counts as not blank, and the test
 then writes nothing. The program reads all 2 TB to know this, which takes about 10 to 20 minutes.
 [`pve:add-vm-drive`](../../apps/pve/README.md#a-drive-for-vm-disks) makes the same check before it gives the drive its
-storage, and also asks that the last test of this drive came to its end.
+storage, and also asks that the last test of this drive came to its end. Right before Proxmox makes the storage, it asks once
+more that this is the same drive and that nothing wrote on it since.
 
 Then the program writes 2300 bytes and calls `fdatasync` 50 times a second. Each of these is one sync, with one flush of the
 drive. The first minute has no load. The second minute has a load of 64 MiB a second beside it.

@@ -37,9 +37,8 @@ NODE = 'pve-node-2'
 STATE = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/state/home-ops/disk-sync'
 # Of each of the two parts, and of both with the last writes of a slow drive.
 SECONDS, LIMIT = 60, 180
-# Of the look at the whole drive before them, which reads 2 TB. PCIe 3.0 lets it do that in about 11 minutes. The launcher
-# gives no job of this kind more than 30 in all.
-LOOK = 1500
+# Of the look at the whole drive before them. The launcher gives no job of this kind more than 30 minutes in all.
+LOOK = ON_NODE.LOOK_LIMIT
 # This computer waits this much longer than the node, for the sign-in and the answer.
 MARGIN = 15
 # The test ends itself after this long without a sign of this job, which gives one every second.
