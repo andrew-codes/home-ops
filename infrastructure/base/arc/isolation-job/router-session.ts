@@ -69,30 +69,38 @@ export async function checkSession(
   step = "plan"
   const planned = await run("plan", deps)
   const unchanged = output.includes("nothing to change")
-  // Plan and verify both judge the node's port, and only verify wakes the node,
-  // so its judgement is the one to name.
-  const plannedBad = bad
-    .splice(0)
-    .filter((check) => check.rule !== "node switch port")
+  const inPlan = bad.splice(0)
   step = "verification"
   const verified = await run("verify", deps)
   if (planned && unchanged && verified) {
     return { verified: true }
   }
-  const rules = [
-    ...new Map(
-      [...plannedBad, ...bad].map((check) => [check.rule, check]),
-    ).values(),
-  ]
+  const failed = named(inPlan, bad, false)
   throw new Unproven(
     planned && unchanged
       ? "Router verification did not pass"
       : "Router plan did not pass",
-    [
-      ...rules.filter((check) => !check.unchecked).map((check) => check.rule),
-      ...(unchanged ? [] : ["plan with nothing to change"]),
-    ],
-    rules.filter((check) => check.unchecked).map((check) => check.rule),
+    unchanged ? failed : [...failed, "plan with nothing to change"],
+    named(inPlan, bad, true),
+  )
+}
+
+// Plan and verify judge most rules twice, and several checks can share a rule's
+// name: each name is given as often as the read with more of them had it.
+const named = (
+  inPlan: CiCheck[],
+  inVerify: CiCheck[],
+  unchecked: boolean,
+): string[] => {
+  const rules = (checks: CiCheck[]) =>
+    checks
+      .filter((check) => Boolean(check.unchecked) === unchecked)
+      .map((check) => check.rule)
+  const [first, second] = [rules(inPlan), rules(inVerify)]
+  const times = (list: string[], rule: string) =>
+    list.filter((entry) => entry === rule).length
+  return [...new Set([...first, ...second])].flatMap((rule) =>
+    Array<string>(Math.max(times(first, rule), times(second, rule))).fill(rule),
   )
 }
 

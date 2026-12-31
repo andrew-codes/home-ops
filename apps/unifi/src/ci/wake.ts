@@ -1,4 +1,4 @@
-import { connect } from "node:net"
+import { connect, type TcpNetConnectOpts } from "node:net"
 import { setTimeout as sleep } from "node:timers/promises"
 
 import type { UnifiSession } from "@ha/unifi-client"
@@ -6,7 +6,7 @@ import { listClients } from "@ha/unifi-client"
 
 import type { NodeRef } from "./config"
 import type { RunnerObserved } from "./firewall"
-import { locate } from "./nodePort"
+import { locate, nodeClients } from "./nodePort"
 import { SSH_PORT } from "./settings"
 
 const CONNECT_TIMEOUT_MS = 3_000
@@ -21,9 +21,18 @@ interface NodeReach {
 
 // Only the node's sending matters: connected, refused and unanswered are all the
 // same here, and the client list read afterwards decides.
-const connectOnce = (address: string, port = SSH_PORT): Promise<void> =>
+const connectOnce = (
+  address: string,
+  overrides: Partial<TcpNetConnectOpts> = {},
+): Promise<void> =>
   new Promise((resolve) => {
-    const socket = connect({ host: address, port })
+    const socket = connect({
+      host: address,
+      port: SSH_PORT,
+      // Off, or a name with several addresses is tried on more than one.
+      autoSelectFamily: false,
+      ...overrides,
+    })
     const done = (): void => {
       socket.destroy()
       resolve()
@@ -42,7 +51,8 @@ const nodeReach: NodeReach = {
  * The controller lists only clients it has lately heard from, so a quiet node
  * drops out of the list while it is up. One connection to its SSH port makes it
  * send, and the list is then read again for a while. A port named in
- * CI_NODE_PORT, or a listed node, is left alone.
+ * CI_NODE_PORT, or a listed node, is left alone: a row that does not say where
+ * the node is plugged in is still a listed node.
  */
 const wakeNode = async (
   session: UnifiSession,
@@ -50,7 +60,7 @@ const wakeNode = async (
   node: NodeRef,
   reach: NodeReach,
 ): Promise<{ observed: RunnerObserved; woke: boolean }> => {
-  if (locate(observed, node).length > 0) {
+  if (node.port || nodeClients(observed, node).length > 0) {
     return { observed, woke: false }
   }
   await reach.connect(node.address)

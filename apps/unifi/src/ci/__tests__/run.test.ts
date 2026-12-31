@@ -1356,6 +1356,21 @@ describe("a node the controller does not list", () => {
     expect(reach.pauses).toEqual(Array(6).fill(5000))
   })
 
+  test("is left alone when its row does not say where it is plugged in", async () => {
+    const { controller, listed } = await quiet()
+    controller.state.clients = listed.map(
+      ({ sw_mac: _mac, sw_port: _port, ...row }) => row,
+    )
+    const reach = fakeReach()
+
+    const { ok, text } = await go(controller, "verify", {}, NODE, reach)
+
+    expect(ok).toBe(false)
+    expect(text).toContain("(not checked: the controller lists no wired client")
+    expect(text).not.toContain("did not list the node")
+    expect(reach.connected).toEqual([])
+  })
+
   test.each<[string, () => Promise<Controller>, NodeRef]>([
     [
       "listed",

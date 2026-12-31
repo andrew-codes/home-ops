@@ -251,7 +251,7 @@ class Checks(unittest.TestCase):
             'router-unproven': 'reading the router: Router plan did not pass',
             'router-incomplete': 'reading the router: The router verification step did not complete',
             'router-private': 'reading the router: The router gave no recognised reason',
-            'router-rules': 'reading the router: Router verification did not pass. Failed: CI zone, an unrecognised rule. Not checked: node switch port',
+            'router-rules': 'reading the router: Router verification did not pass. Failed: CI zone, an unrecognised rule. Not checked: node switch port (2 times)',
             'router-shape': 'reading the router: Router output is invalid',
             'router-number': 'reading the router: Router output is invalid',
             'discovery': 'building the target list: router: it does not answer from this computer, so its silence would prove nothing',

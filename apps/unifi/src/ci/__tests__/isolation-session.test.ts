@@ -12,6 +12,7 @@ import {
 } from "../../../../../infrastructure/base/arc/isolation-job/router-session"
 import { UnifiSession } from "../../../../../packages/unifi-client/src/session"
 import { NODE, fakeController, fakeReach } from "../test-support/controller"
+import { SWITCH } from "../../storage/test-support/fixtures"
 import { parseCiSources } from "../config"
 import { run } from "../run"
 import ruleNames from "../rules.json"
@@ -105,9 +106,15 @@ describe("the rules a refused check names", () => {
 
     const said = await refused(controller.session)
 
+    // Without a CI zone the policies cannot be judged.
     expect(said).toMatchObject({
       unproven: "Router plan did not pass",
-      unchecked: [],
+      unchecked: [
+        "every policy",
+        "each policy ours and listed once",
+        "policy order",
+        "no other allow",
+      ],
     })
     const { failed = [] } = said as { failed?: string[] }
     expect(failed).toEqual(
@@ -159,6 +166,78 @@ describe("the rules a refused check names", () => {
       unchecked: ["node switch port"],
     })
     expect(reach.connected).toEqual([NODE.address])
+  })
+
+  test("keep a blocked port the plan refused on though a later read passes", async () => {
+    // Once set up, the port reads as blocked until the plan has judged it.
+    let reads: number | undefined
+    const controller = fakeController({
+      beforeRead: (state, at) => {
+        if (reads !== undefined && at.endsWith("/stat/device") && ++reads > 1) {
+          state.reported = {}
+        }
+      },
+    })
+    await configure(controller)
+    controller.state.reported = { tagged_vlan_mgmt: "block_all" }
+    reads = 0
+
+    expect(await refused(controller.session)).toEqual({
+      unproven: "Router plan did not pass",
+      failed: ["node switch port"],
+      unchecked: [],
+    })
+  })
+
+  test("count each of several checks that share a name", async () => {
+    const controller = fakeController()
+    controller.state.zones.push(
+      { _id: "z-one", name: "Garage lab", network_ids: [] },
+      { _id: "z-two", name: "Shed lab", network_ids: [] },
+    )
+    await configure(controller)
+    for (const policy of controller.state.policies) {
+      policy.enabled = false
+    }
+    // Two rows for the node, on two ports the switch does not have.
+    const [row] = controller.state.clients
+    controller.state.clients = [31, 32].map((port) => ({
+      ...row,
+      sw_mac: SWITCH,
+      sw_port: port,
+    }))
+
+    const said = (await refused(controller.session)) as {
+      failed: string[]
+      unchecked: string[]
+    }
+
+    expect(
+      said.failed.filter((rule) => rule === "policy block to the another zone"),
+    ).toHaveLength(2)
+    expect(said.unchecked).toEqual(["node switch port", "node switch port"])
+  })
+
+  test("list the checks a missing zone leaves unmade as not checked", async () => {
+    const controller = fakeController()
+    await configure(controller)
+    controller.state.zones = controller.state.zones.filter(
+      (zone) => zone.zone_key !== "gateway",
+    )
+
+    const said = (await refused(controller.session)) as {
+      failed: string[]
+      unchecked: string[]
+    }
+
+    expect(said.failed).toContain("CI, Internal, Gateway and External zones")
+    expect(said.unchecked).toEqual([
+      "every policy",
+      "each policy ours and listed once",
+      "policy order",
+      "no other allow",
+    ])
+    expect(ruleNames).toEqual(expect.arrayContaining(said.unchecked))
   })
 
   test("are none for a node that answers the wake", async () => {

@@ -25,7 +25,7 @@ interface RunDeps {
   out: (line: string) => void
   /** How verify wakes a node the controller does not list. */
   reach: NodeReach
-  /** Told the checks that did not pass. */
+  /** Told the checks that refused the run. */
   notPassed?: ((checks: CiCheck[]) => void) | undefined
   fingerprint?: (() => string | undefined) | undefined
 }
@@ -145,7 +145,11 @@ const run = async (mode: Mode, deps: RunDeps): Promise<boolean> => {
   plan.policyChanges.forEach((change) => out(`  would: ${change}`))
   const port = checkNodePort(observed, node)
   printChecks(port, out)
-  deps.notPassed?.([...plan.checks, ...port].filter((check) => !check.ok))
+  // What holds the run: a port that cannot be judged does not.
+  deps.notPassed?.([
+    ...plan.checks.filter((check) => !check.ok),
+    ...port.filter((check) => check.blocks),
+  ])
 
   // A port that cannot be judged does not hold the run: the node may not be
   // listed yet. One known to drop the VLAN does.

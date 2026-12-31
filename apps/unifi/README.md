@@ -189,7 +189,7 @@ Without `UNIFI_CI=apply`, `ci-apply` prints the plan and says `HELD`. Credential
 
 `ci-probe`, `ci-plan`, `ci-apply` and `ci-verify` find the port behind `pve-node-2` in the controller's client list (by `pve-node-2/host` or `pve-node-2/hostname`) and judge it from what the switch reports, its profile and its own settings. Set `CI_NODE_PORT='<switch mac>/<port>'` to name the port instead. It reads that one port.
 
-The controller lists only clients it has lately heard from, so a quiet node can be missing while it is up. When `ci-verify` does not find the node, it tries one TCP connection to its port 22 to make it send, then reads the list again up to six times, five seconds apart, and says so in an `INFO` line. `windows-ci:probe` and the CI isolation check verify the router the same way. A node still not listed fails as `not checked`.
+The controller lists only clients it has lately heard from, so a quiet node can be missing while it is up. When the controller lists no client for the node, `ci-verify` tries one TCP connection to its port 22 to make it send, then reads the list again up to six times, five seconds apart, and says so in an `INFO` line. `windows-ci:probe` and the CI isolation check verify the router the same way. A node still not listed fails as `not checked`.
 
 - `PASS`: a setting says the port carries the tagged VLAN.
 - `FAIL` with a reason such as a disabled or access-only port: it would drop the VLAN. `ci-probe` and `ci-plan` exit non-zero and `ci-apply` writes nothing.

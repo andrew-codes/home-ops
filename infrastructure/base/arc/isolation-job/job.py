@@ -2,6 +2,7 @@
 """Run the CI network checks with configuration and keys supplied by the reviewed job launcher."""
 import argparse
 import base64
+import collections
 import importlib.util
 import ipaddress
 import json
@@ -95,8 +96,10 @@ def router_rules(value):
     for key, label in (('failed', 'Failed'), ('unchecked', 'Not checked')):
         names = value.get(key)
         if isinstance(names, list) and names:
+            counted = collections.Counter(
+                name if isinstance(name, str) and name in known else 'an unrecognised rule' for name in names)
             said += '. %s: %s' % (label, ', '.join(
-                name if isinstance(name, str) and name in known else 'an unrecognised rule' for name in names))
+                name if times == 1 else '%s (%d times)' % (name, times) for name, times in counted.items()))
     return said
 
 

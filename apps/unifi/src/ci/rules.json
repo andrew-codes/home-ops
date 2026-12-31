@@ -11,6 +11,7 @@
   "policy block private addresses",
   "policy block storage",
   "policy internet",
+  "every policy",
   "policy block to the internal zone",
   "policy block to the external zone",
   "policy block to the gateway zone",

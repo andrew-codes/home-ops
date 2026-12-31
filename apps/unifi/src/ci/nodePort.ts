@@ -67,6 +67,15 @@ const taggedProblem = (
   )
 }
 
+/** The controller's rows for the node, whether or not they say where it is. */
+const nodeClients = (observed: RunnerObserved, node: NodeRef) => {
+  const hostname = node.hostname.toLowerCase()
+  return observed.clients.filter(
+    (client) =>
+      client.ip === node.address || client.hostname?.toLowerCase() === hostname,
+  )
+}
+
 const locate = (
   observed: RunnerObserved,
   node: NodeRef,
@@ -74,18 +83,11 @@ const locate = (
   if (node.port) {
     return [node.port]
   }
-  const hostname = node.hostname.toLowerCase()
-  const found = observed.clients
-    .filter(
-      (client) =>
-        client.ip === node.address ||
-        client.hostname?.toLowerCase() === hostname,
-    )
-    .flatMap((client) =>
-      client.sw_mac !== undefined && client.sw_port !== undefined
-        ? [{ switchMac: normalizeMac(client.sw_mac), port: client.sw_port }]
-        : [],
-    )
+  const found = nodeClients(observed, node).flatMap((client) =>
+    client.sw_mac !== undefined && client.sw_port !== undefined
+      ? [{ switchMac: normalizeMac(client.sw_mac), port: client.sw_port }]
+      : [],
+  )
   return [
     ...new Map(found.map((at) => [`${at.switchMac}/${at.port}`, at])).values(),
   ]
@@ -157,4 +159,4 @@ const checkNodePort = (
 }
 
 export type { NodePortCheck }
-export { checkNodePort, locate, taggedProblem }
+export { checkNodePort, locate, nodeClients, taggedProblem }

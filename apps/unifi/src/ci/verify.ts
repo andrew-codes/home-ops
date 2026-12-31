@@ -84,6 +84,28 @@ const verifyCi = (
       name: "the CI zone and the Internal, Gateway and External zones exist",
       ok: false,
     })
+    // A check that cannot be made is listed as such, not left out.
+    const skipped = (rule: string, name: string): CiCheck => ({
+      rule,
+      name: `${name} (not checked: a zone is missing)`,
+      ok: false,
+      unchecked: true,
+    })
+    checks.push(
+      skipped("every policy", "every policy is in place as planned"),
+      skipped(
+        "each policy ours and listed once",
+        "each policy of ours is the one it is named for, once",
+      ),
+      skipped(
+        "policy order",
+        "the policies are evaluated in the planned order",
+      ),
+      skipped(
+        "no other allow",
+        `no other policy allows traffic into or out of "${CI.zoneName}"`,
+      ),
+    )
   }
   return [...checks, ...checkNodePort(observed, node)]
 }
