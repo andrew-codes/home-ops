@@ -6,6 +6,7 @@ import {
   parseSshPublicKeys,
   probeSshLogin,
   requestSigning,
+  savedHost,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
 
@@ -62,13 +63,12 @@ const firstmateKey = async (
  * goes the same way, so its comment may hold any character. The other values
  * are not secrets and go as extra vars.
  *
- * With PBS_REQUIRE_HOST_KEY=1, as the job sets, they go only to the machine that holds the host key
- * saved as pbs/ssh-host-key: nobody is at a terminal to notice another machine answering.
+ * They go only to the machine that holds the host key saved as pbs/ssh-host-key.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  const ip = await configurationApi.get("pbs/ip")
+  const host = await savedHost(configurationApi, "pbs")
   const username = await configurationApi.get("pbs/username")
   const backupUsername = await configurationApi.get("pbs/backup-username")
   const backupPassword = await configurationApi.get("pbs/backup-password")
@@ -77,15 +77,6 @@ const run = async (
     "andrew-mbp/public-key",
     await configurationApi.get("andrew-mbp/public-key"),
   )
-  const hostKey =
-    process.env["PBS_REQUIRE_HOST_KEY"] === "1"
-      ? onePublicKey(
-          "pbs/ssh-host-key",
-          await (configurationApi.get as (name: string) => Promise<string>)(
-            "pbs/ssh-host-key",
-          ),
-        )
-      : undefined
   const keys = [andrewSshPublicKey, ...(await firstmateKey(configurationApi))]
   const nut =
     process.env["PBS_ENABLE_NUT"] === "1"
@@ -95,13 +86,13 @@ const run = async (
   const play = async (login: Record<string, string>): Promise<void> => {
     await runPlaybook(
       path.join(__dirname, "deploy.yml"),
-      [ip],
+      [host],
       {
         ansible_user: username,
         ...login,
         // A shared connection ssh keeps open can outlive the job, so the job opens none. -F keeps out
         // the ssh settings of the account, which can run programs.
-        ...(hostKey !== undefined && {
+        ...(process.env["PBS_JOB"] === "1" && {
           ansible_ssh_args:
             "-F /dev/null -C -o ControlMaster=no -o ControlPath=none",
         }),
@@ -122,7 +113,7 @@ const run = async (
     )
   }
 
-  const destination = `${username}@${ip}`
+  const destination = `${username}@${host.address}`
   await withSshPublicKeyIdentities(
     keys,
     "publickey",
@@ -136,7 +127,7 @@ const run = async (
       }
       await play(identity.ansibleVars)
     },
-    { destination, ...(hostKey !== undefined && { hostKey }) },
+    { destination, host },
   )
 }
 

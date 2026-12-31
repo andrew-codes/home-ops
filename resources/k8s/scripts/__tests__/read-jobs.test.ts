@@ -1,4 +1,5 @@
 import { runPlaybook } from "@ha/ansible"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import * as terraform from "@ha/terraform"
 import type { TerraformPlan } from "@ha/terraform"
 import {
@@ -30,6 +31,7 @@ jest.mock("@ha/logger", () => ({
 
 const values: Record<string, string> = {
   "k8s/ip": "10.2.0.144",
+  "k8s/ssh-host-key": standInHostKey("k8s-main"),
   "truenas/ip": "10.5.90.74",
   "unifi/ip": "10.0.0.1",
   "pve-next/host": "pve-next.local",
@@ -358,6 +360,8 @@ eval "$(printf '%s' "$command" | sed "s/127.0.0.1:8006/127.0.0.1:$API_PORT/")"
         "StrictHostKeyChecking=yes",
         `UserKnownHostsFile=${knownHosts}`,
         "GlobalKnownHostsFile=/dev/null",
+        // No connection another run left open, over which ssh would check no key.
+        "ControlPath=none",
         `root@${address}`,
       ]),
     )
@@ -398,24 +402,34 @@ describe.each([
     delete process.env.HOME_OPS_KNOWN_HOSTS
     delete process.env.HOME_OPS_IDENTITY
   })
-  const vars = () => (runPlaybook as jest.Mock).mock.calls[0][2] ?? {}
+  const hosts = () => (runPlaybook as jest.Mock).mock.calls[0][1]
 
-  it("checks the host key a job hands it", async () => {
+  it("trusts the host key a job hands it, and reads no other", async () => {
     process.env.HOME_OPS_KNOWN_HOSTS = knownHosts
     process.env.HOME_OPS_IDENTITY = identity
-    await run(configurationApi)
-    expect(vars().ansible_host_key_checking).toBe(true)
-    expect(vars().ansible_ssh_common_args).toContain(
-      "-o StrictHostKeyChecking=yes",
-    )
-    expect(vars().ansible_ssh_common_args).toContain(
-      `-o UserKnownHostsFile=${knownHosts}`,
-    )
+    const handed = standInHostKey("handed to the job")
+    writeFileSync(knownHosts, `10.2.0.144 ${handed}\n`)
+    const read: string[] = []
+    await run({
+      get: async (name: string) => {
+        read.push(name)
+        return values[name]
+      },
+    } as any)
+    expect(hosts()).toEqual([
+      { machine: "k8s-main", address: "10.2.0.144", hostKey: handed },
+    ])
+    expect(read.filter((name) => name.includes("host-key"))).toEqual([])
   })
 
-  it("keeps the account's own settings outside a job", async () => {
+  it("trusts the host key saved in 1Password outside a job", async () => {
     await run(configurationApi)
-    expect(vars()).not.toHaveProperty("ansible_ssh_common_args")
-    expect(vars()).not.toHaveProperty("ansible_host_key_checking")
+    expect(hosts()).toEqual([
+      {
+        machine: "k8s-main",
+        address: "10.2.0.144",
+        hostKey: values["k8s/ssh-host-key"],
+      },
+    ])
   })
 })

@@ -11,11 +11,15 @@ const run = async (
   _configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
   await withSshSession((ssh) =>
-    runPlaybook(path.join(deploymentDir, "verify.yml"), [network.address], {
-      node_ip: network.address,
-      kubeconfig_path: kubeconfigPath,
-      ...ssh,
-    }),
+    runPlaybook(
+      path.join(deploymentDir, "verify.yml"),
+      { playChecks: [network.address] },
+      {
+        node_ip: network.address,
+        kubeconfig_path: kubeconfigPath,
+        ...ssh,
+      },
+    ),
   )
 }
 

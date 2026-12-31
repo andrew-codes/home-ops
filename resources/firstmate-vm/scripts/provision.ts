@@ -3,7 +3,7 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import * as terraform from "@ha/terraform"
-import { ansibleKeyList } from "@ha/ssh-public-keys"
+import { ansibleKeyList, saveRebuiltHostKey } from "@ha/ssh-public-keys"
 import path from "path"
 import {
   destructiveAddresses,
@@ -70,6 +70,8 @@ const assertAppliable = (result: terraform.TerraformPlan): void => {
  *     touched.
  *  3. Terraform apply of that saved plan.
  *  4. provision.yml: waits for the guest agent and for SSH.
+ *  5. Saves the VM's SSH host key, read through its guest agent, when it is a new one: `deploy`
+ *     signs in to no other.
  *
  * The admin password is not read here, so it cannot reach Terraform, its state
  * or the snippet. `nx run firstmate-vm:deploy` sets it. The keyring password
@@ -87,53 +89,59 @@ const run = async (
     await requireConfig(configurationApi, "firstmate-vm/keyring-password"),
   )
 
-  await withPveHost(configurationApi, async ({ host, sshVars }) => {
-    const { plan, vars } = await planVm(
-      terraformVars(settings),
-      holdsVm,
-      provisionDir,
-      terraformDataDir,
-    )
-    assertAppliable(plan)
+  const node = await withPveHost(
+    configurationApi,
+    async ({ host, sshVars }) => {
+      const { plan, vars } = await planVm(
+        terraformVars(settings),
+        holdsVm,
+        provisionDir,
+        terraformDataDir,
+      )
+      assertAppliable(plan)
 
-    await runPlaybook(
-      path.join(provisionDir, "pve-prepare.yml"),
-      [host],
-      {
+      await runPlaybook(
+        path.join(provisionDir, "pve-prepare.yml"),
+        [host],
+        {
+          ...sshVars,
+          pve_node: nodeName,
+          vm_id: vmId,
+          vm_name: vmName,
+          vm_in_state: holdsVm,
+          template_id: settings.templateId,
+          snippet_storage: snippetStorage,
+          snippet_name: snippetName,
+          disk_storage: diskStorage,
+          memory_mib: memoryMiB,
+          keyring_credential_file: keyringCredentialFile,
+          balloon_mib: balloonMiB,
+          disk_gib: diskGiB,
+          host_reserve_mib: hostReserveMiB,
+          pool_reserve_gib: poolReserveGiB,
+          admin_username: settings.adminUsername,
+        },
+        undefined,
+        // Secret variables stay off the command line, so a comment holding a quote cannot break it.
+        {
+          ssh_public_keys: ansibleKeyList(settings.sshPublicKeys),
+          keyring_password_base64: keyringPassword,
+        },
+      )
+
+      await terraform.applyPlan(plan, vars, provisionDir, terraformDataDir)
+
+      await runPlaybook(path.join(provisionDir, "provision.yml"), [host], {
         ...sshVars,
-        pve_node: nodeName,
         vm_id: vmId,
-        vm_name: vmName,
-        vm_in_state: holdsVm,
-        template_id: settings.templateId,
-        snippet_storage: snippetStorage,
-        snippet_name: snippetName,
-        disk_storage: diskStorage,
-        memory_mib: memoryMiB,
+        guest_ip: settings.ip,
         keyring_credential_file: keyringCredentialFile,
-        balloon_mib: balloonMiB,
-        disk_gib: diskGiB,
-        host_reserve_mib: hostReserveMiB,
-        pool_reserve_gib: poolReserveGiB,
-        admin_username: settings.adminUsername,
-      },
-      undefined,
-      // Secret variables stay off the command line, so a comment holding a quote cannot break it.
-      {
-        ssh_public_keys: ansibleKeyList(settings.sshPublicKeys),
-        keyring_password_base64: keyringPassword,
-      },
-    )
+      })
+      return host
+    },
+  )
 
-    await terraform.applyPlan(plan, vars, provisionDir, terraformDataDir)
-
-    await runPlaybook(path.join(provisionDir, "provision.yml"), [host], {
-      ...sshVars,
-      vm_id: vmId,
-      guest_ip: settings.ip,
-      keyring_credential_file: keyringCredentialFile,
-    })
-  })
+  await saveRebuiltHostKey("firstmate-vm", node)
 
   logger.info(
     'firstmate is answering on SSH. Next: `yarn nx run firstmate-vm:deploy`; if this run changed the settings of a running VM, press Reboot on it in Proxmox; then `yarn nx run firstmate-vm:verify`. If verify fails at "the admin user has a password set", that Reboot locked the admin password: run `yarn nx run firstmate-vm:deploy` again.',

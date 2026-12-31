@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import * as terraform from "@ha/terraform"
 import { spawnSync } from "node:child_process"
 import fs from "node:fs"
@@ -30,6 +31,7 @@ const key =
 const values: Record<string, string> = {
   "pve-node-2/hostname": "node-b",
   "pve-node-2/host": "192.0.2.12",
+  "pve-node-2/ssh-host-key": standInHostKey("pve-node-2"),
   "pve-next/host": "192.0.2.11",
   "pve-next/password": "not-a-real-password",
   "windows-ci/product-key": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE",

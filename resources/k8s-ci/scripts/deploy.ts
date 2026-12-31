@@ -3,6 +3,7 @@ import { logger } from "@ha/logger"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { spawn } from "node:child_process"
+import { existsSync, readFileSync, rmSync } from "node:fs"
 import path from "path"
 import { deploymentDir, kubeconfigPath } from "./paths"
 import { closeConnections, withSshSession } from "./ssh-session"
@@ -23,12 +24,18 @@ const unreachableStatus = 4
  */
 const deployAttempts = 3
 
+/** What ssh says when the machine presents another host key than the trusted one, or has none of its type. */
+const hostKeyRefused =
+  /Host key verification failed|no matching host key type found/
+
 /**
  * Runs the play once and resolves with its exit status, or null when a signal ended it.
  * The command is the one runPlaybook builds, but run here so that the status is kept:
  * runPlaybook reports only the error text.
  */
-const runPlayOnce = (ssh: SshSessionVars): Promise<number | null> =>
+const play = (
+  vars: SshSessionVars & { ssh_log: string },
+): Promise<number | null> =>
   new Promise((resolve, reject) => {
     const child = spawn(
       "/bin/sh",
@@ -40,22 +47,46 @@ const runPlayOnce = (ssh: SshSessionVars): Promise<number | null> =>
           {
             node_ip: network.address,
             kubeconfig_path: kubeconfigPath,
-            ...ssh,
+            ...vars,
           },
         ),
       ],
       {
         env: {
           ...process.env,
-          ANSIBLE_HOST_KEY_CHECKING: "False",
+          ANSIBLE_HOST_KEY_CHECKING: "True",
           OBJC_DISABLE_INITIALIZE_FORK_SAFETY: "YES",
         },
         stdio: "inherit",
       },
     )
     child.on("error", reject)
-    child.on("close", (code) => resolve(code))
+    child.on("close", resolve)
   })
+
+/**
+ * Runs the play once and resolves with its exit status. Rejects when the machine was unreachable
+ * because ssh refused its host key: no later try makes that key right.
+ *
+ * ssh says why in a file of this try (src/deployment/deploy.yml), as the connection that failed
+ * wrote it. Ansible loses those words when ssh ends while it is still sending a module, and what
+ * the machine shows a moment later says nothing about the key that was refused.
+ */
+const runPlayOnce = async (ssh: SshSessionVars): Promise<number | null> => {
+  const sshLog = path.join(path.dirname(ssh.ssh_control_path), "ssh.log")
+  rmSync(sshLog, { force: true })
+  const status = await play({ ...ssh, ssh_log: sshLog })
+  if (status !== unreachableStatus) return status
+  const said = existsSync(sshLog) ? readFileSync(sshLog, "utf8") : ""
+  // Ansible's own message ends where these words would be.
+  process.stderr.write(said)
+  if (hostKeyRefused.test(said)) {
+    throw new Error(
+      `ssh refused the CI machine's host key when it connected to ${network.address} again. The deploy stopped there and was not run again. If the machine was rebuilt, \`yarn nx run resource-k8s-ci:provision\` records its new key. Otherwise another machine may be answering at that address.`,
+    )
+  }
+  return status
+}
 
 /**
  * Runs the play again only when a host was unreachable. A host that failed stops the

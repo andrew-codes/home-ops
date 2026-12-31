@@ -63,7 +63,7 @@ const saveCleanSnapshot = async (
       const guestPlay = (name: string, signal?: AbortSignal) =>
         runPlaybook(
           path.join(deploymentDir, name),
-          [network.address],
+          { playChecks: [network.address] },
           {
             ...guestConnection,
             ...session,

@@ -1,11 +1,20 @@
 import { isIPv4 } from "node:net"
 import { execFile, spawn } from "node:child_process"
-import { createHash, createPublicKey } from "node:crypto"
+import { createPublicKey } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import net from "node:net"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { homedir, tmpdir, userInfo } from "node:os"
 import { join } from "node:path"
+import {
+  fingerprintOf,
+  hostKeyPin,
+  knownHostsLine,
+  optionFolder,
+  refuseWrongKeys,
+  run,
+} from "./host-keys"
+import type { MachineHost } from "./host-keys"
 
 /**
  * Reads the SSH public key lists held in the Home Ops 1Password fields: one
@@ -294,21 +303,6 @@ type SshIdentity = {
   found: boolean
 }
 
-const run = (
-  command: string,
-  args: string[],
-  timeout: number,
-): Promise<{ ok: boolean; stdout: string; stderr: string }> =>
-  new Promise((resolve) => {
-    execFile(
-      command,
-      args,
-      { timeout, env: process.env },
-      (error, stdout, stderr) =>
-        resolve({ ok: error === null, stdout: String(stdout), stderr }),
-    )
-  })
-
 const output = (
   command: string,
   args: string[],
@@ -334,10 +328,6 @@ const identityFileOf = (sshCommonArgs: string): string | undefined =>
 const blobOf = (publicKeyLine: string): Buffer =>
   Buffer.from(publicKeyLine.trim().split(/\s+/)[1] ?? "", "base64")
 
-/** The fingerprint ssh prints for a key blob, such as `SHA256:...`. */
-const fingerprintOf = (blob: Buffer): string =>
-  `SHA256:${createHash("sha256").update(blob).digest("base64").replace(/=+$/, "")}`
-
 /**
  * The public half of an identity file: the file itself when it is a `.pub`, else
  * its `.pub` sibling.
@@ -361,9 +351,9 @@ const acceptedFingerprint = (log: string): string | undefined => {
  * in with the one identity in `sshCommonArgs`. It never shares a connection; a
  * rejected key, no route or a locked agent read as "no". The login counts only
  * when the key the server accepted is the selected one, as ssh's own log shows by
- * fingerprint. It trusts every host key and writes no known_hosts entry, unless
- * host key options lead `sshCommonArgs`, as withSshPublicKeyIdentities puts them
- * for `hostKey` or `hostKeyArgs`: ssh keeps the first value of an option.
+ * fingerprint. The host key options withSshPublicKeyIdentities puts at the front of
+ * `sshCommonArgs` say which host key it trusts. Without them it trusts what the account
+ * already knows.
  */
 const probeSshLogin = async (
   destination: string,
@@ -403,9 +393,7 @@ const probeSshLogin = async (
       "-o",
       `ConnectTimeout=${connectTimeoutSeconds}`,
       "-o",
-      "StrictHostKeyChecking=no",
-      "-o",
-      "UserKnownHostsFile=/dev/null",
+      "StrictHostKeyChecking=yes",
       destination,
       "exit",
     ],
@@ -654,10 +642,8 @@ const openConnection = async (
       "BatchMode=yes",
       "-o",
       "ConnectTimeout=10",
-      // The deploy runs with Ansible's host key checking off; the connection it
-      // shares must not be stricter than the one it replaces.
       "-o",
-      "StrictHostKeyChecking=no",
+      "StrictHostKeyChecking=yes",
       destination,
     ],
     { stdio: ["ignore", "ignore", "pipe"], env: process.env },
@@ -693,7 +679,7 @@ const openConnection = async (
 /**
  * What a job of the reviewed list (scripts/bin/home-ops-jobs.json) is given to log in to its one
  * machine: the known_hosts file the launcher wrote from 1Password, and the public half of the only
- * key in the job's agent. Undefined in every other run, which keeps to the account's own files.
+ * key in the job's agent. Undefined in every other run, which offers the account's own keys.
  */
 const jobLogin = (): { knownHostsFile: string; keys: string[] } | undefined => {
   const knownHostsFile = process.env.HOME_OPS_KNOWN_HOSTS
@@ -750,62 +736,29 @@ const existingHostKeyArgs = (
   ]
 }
 
-const hostOf = (destination: string): string =>
-  destination.slice(destination.lastIndexOf("@") + 1)
+type HostKeyTrust =
+  | {
+      /**
+       * The destination with its saved host key. The machine is asked for its key before the first
+       * login, and every connection of the deploy, the probe, the shared master and Ansible's own,
+       * refuses any other key.
+       */
+      host: MachineHost
+      hostKeyArgs?: undefined
+    }
+  | {
+      /**
+       * Instead of `host`, the ssh `-o` options that decide host key trust, for a deploy that keeps
+       * its own store of host keys. They lead every option list, as the pin's options do.
+       */
+      hostKeyArgs: ReadonlyArray<string>
+      host?: undefined
+    }
 
-/** One public host key line: its type and base64 blob, any comment dropped. */
-const parseHostKey = (text: string): string => {
-  const match =
-    /^(ssh-(?:ed25519|rsa)|ecdsa-sha2-nistp\d+)\s+([A-Za-z0-9+/]+={0,2})(?:\s.*)?$/.exec(
-      text.trim(),
-    )
-  if (!match) {
-    throw new Error(
-      "The host key is not one public key line (ssh-ed25519 AAAA...).",
-    )
-  }
-  return `${match[1]} ${match[2]}`
-}
-
-type Isolation = {
+type Isolation = HostKeyTrust & {
   destination: string
   sshCommand?: string
-  /**
-   * The verified public host key (`ssh-ed25519 AAAA...`) of the destination. With it every
-   * connection of the deploy, the probe, the shared master and Ansible's own, refuses any
-   * other key, and a node whose key changed is refused until the new key is verified.
-   */
-  hostKey?: string
-  /**
-   * Instead of `hostKey`, the ssh `-o` options that decide host key trust, for a deploy
-   * that keeps its own store of host keys. They take the place of the pin's options:
-   * they lead every option list, the probe's, the shared master's and Ansible's own.
-   */
-  hostKeyArgs?: ReadonlyArray<string>
   direct?: boolean
-}
-
-/**
- * A new private folder for files the ssh options name. The options are split at blanks: by
- * Ansible, by probeSshLogin and, for UserKnownHostsFile, by ssh itself, which then checks host
- * keys against the file at the first part of the path. So a temp directory that holds a blank, or
- * is longer than `maxLength`, gives way to /tmp.
- */
-const optionFolder = async (
-  prefix: string,
-  maxLength = Infinity,
-): Promise<string> => {
-  const usual = tmpdir()
-  const parent =
-    (/\s/.test(usual) || usual.length > maxLength) && existsSync("/tmp")
-      ? "/tmp"
-      : usual
-  if (/\s/.test(parent)) {
-    throw new Error(
-      `The temporary folder ${parent} has a blank in its path, which the ssh options cannot carry. Set TMPDIR to one without.`,
-    )
-  }
-  return mkdtemp(join(parent, prefix))
 }
 
 /**
@@ -819,15 +772,14 @@ const optionFolder = async (
  * (so the user's other agent keys are not offered), certificate algorithms off,
  * and, when the user's configuration names that key's private file, that file by
  * its name. The user's routing stays in effect unless `direct` requires no proxy.
- * `hostKey` and `hostKeyArgs` override the default host verification options.
- * A configured key file can still be tried after the selected key; that login never counts, because the
- * probe and the first connection check the accepted key's fingerprint. A later
+ * `host` or `hostKeyArgs` says which host key every connection accepts. A configured
+ * key file can still be tried after the selected key; that login never counts, because
+ * the probe and the first connection check the accepted key's fingerprint. A later
  * reconnect is not checked, but it tries the selected key first. For the first
  * key that logs in, the deploy also opens one control-master connection and
- * multiplexes its commands and
- * transfers over it. When no key logs in, the deploy gets password options if
- * `preferredAuthentications` allows a password (the Proxmox first run) and
- * otherwise the first key's options, which fail on their own.
+ * multiplexes its commands and transfers over it. When no key logs in, the deploy gets
+ * password options if `preferredAuthentications` allows a password (the Proxmox first
+ * run) and otherwise the first key's options, which fail on their own.
  *
  * The key files, the agent socket, the connection and their directories end
  * when `use` finishes.
@@ -843,13 +795,15 @@ const withSshPublicKeyIdentities = async <T>(
   {
     destination,
     sshCommand = "ssh",
-    hostKey,
+    host,
     hostKeyArgs,
     direct = false,
   }: Isolation,
 ): Promise<T> => {
-  if (hostKey !== undefined && hostKeyArgs !== undefined) {
-    throw new Error("Give the host key or the host key options, not both.")
+  if ((host === undefined) === (hostKeyArgs === undefined)) {
+    throw new Error(
+      "Give the machine with its host key or the host key options, and not both.",
+    )
   }
   // sshCommonArgs travel as one string that Ansible and the probe split at blanks.
   if (hostKeyArgs?.some((arg) => /\s/.test(arg))) {
@@ -881,29 +835,15 @@ const withSshPublicKeyIdentities = async <T>(
       identityFiles.push(keyPath)
     }
     // ssh keeps the first value of an option, so these lead every option list below and
-    // outrank the "no" that the probe, the master and Ansible add after them.
+    // outrank what the account's configuration says.
     let pinArgs: string[] = [...(hostKeyArgs ?? [])]
-    if (hostKey !== undefined) {
-      const key = parseHostKey(hostKey)
+    if (host !== undefined) {
       const knownHosts = join(directory, "known_hosts")
-      await writeFile(knownHosts, `${hostOf(destination)} ${key}\n`, {
-        mode: 0o600,
-      })
-      pinArgs = [
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        `UserKnownHostsFile=${knownHosts}`,
-        "-o",
-        "GlobalKnownHostsFile=/dev/null",
-        // A configured KnownHostsCommand adds trusted keys on top of the pin file.
-        "-o",
-        "KnownHostsCommand=none",
-        "-o",
-        "VerifyHostKeyDNS=no",
-      ]
+      await writeFile(knownHosts, knownHostsLine(host), { mode: 0o600 })
+      pinArgs = hostKeyPin(knownHosts)
+      // Without a proxy, the account's configuration must not give the address another host either.
+      if (direct) pinArgs.push("-o", `HostName=${host.address}`)
     }
-    const verifyHostKey = pinArgs.length > 0
     // `ssh -G` runs what the account's configuration says to run, and with no key nothing it names is used.
     const configured = direct
       ? await directSshConfiguration(destination, pinArgs, sshCommand)
@@ -912,12 +852,24 @@ const withSshPublicKeyIdentities = async <T>(
         : await configuredFor(sshCommand, destination)
     // Keep the route direct if the configuration changes after this read.
     if (direct) pinArgs.push("-o", "ProxyJump=none", "-o", "ProxyCommand=none")
+    // Refused here, a wrong key is named as one. A refused probe only reads as "no key logs in".
+    // Without keys there is no probe, and the account's ssh configuration, which can run programs,
+    // stays unread: runPlaybook asks before it hands Ansible the password.
+    if (host !== undefined && keys.length > 0) {
+      await refuseWrongKeys(
+        [host],
+        destination.slice(0, destination.lastIndexOf("@")),
+        pinArgs,
+        directory,
+        { route: { sshCommand } },
+      )
+    }
     const pinned = pinArgs.join(" ")
     const passwordMethods = preferredAuthentications
       .split(",")
       .filter((method) => method !== "publickey")
     const varsFor = (sshCommonArgs: string): Record<string, string> => ({
-      ...(verifyHostKey ? { ansible_host_key_checking: "true" } : {}),
+      ansible_host_key_checking: "true",
       ansible_ssh_common_args: sshCommonArgs,
       ansible_ssh_executable: sshCommand,
       ansible_ssh_args: "-C -o ControlMaster=auto -o ControlPersist=60s",
@@ -1011,16 +963,16 @@ const withSshPublicKeyIdentities = async <T>(
 }
 
 /**
- * A password login to `destination` (user@host) that sends the password only to the machine holding
- * `hostKey`. `use` gets Ansible's ssh options for runPlaybook's vars; the password itself goes in its
+ * A password login as `user` that sends the password only to the machine holding `host`'s key.
+ * `use` gets Ansible's ssh options for runPlaybook's vars; the password itself goes in its
  * secretVars as ansible_password. The connections share a socket in a private directory, so no
  * connection another run opened without the key is reused. Ansible hands the password to ssh through
  * sshpass and a pipe: its default since ansible-core 2.19 puts it in a /dev/shm segment, which a run
  * ended by kill -9 leaves there until the computer restarts.
  */
 const withPinnedPasswordLogin = async <T>(
-  destination: string,
-  hostKey: string,
+  user: string,
+  host: MachineHost,
   use: (ansibleVars: Record<string, string>) => Promise<T>,
 ): Promise<T> =>
   withSshPublicKeyIdentities(
@@ -1030,7 +982,7 @@ const withPinnedPasswordLogin = async <T>(
       const { ansibleVars } = await select(async () => false)
       return use({ ...ansibleVars, ansible_ssh_password_mechanism: "sshpass" })
     },
-    { destination, hostKey },
+    { destination: `${user}@${host.address}`, host },
   )
 
 /**
@@ -1067,6 +1019,18 @@ const firstmateKeyLine = async (
   return `restrict,from="${source}" ${type} ${data} home-ops-firstmate:${machine}`
 }
 
+export type { MachineHost, MachineName, SshRoute } from "./host-keys"
+export {
+  checkHostKeys,
+  HostKeyRefused,
+  machines,
+  ownConnection,
+  parseHostKey,
+  savedHost,
+  savedHosts,
+  withHostKeyPin,
+} from "./host-keys"
+export { saveRebuiltHostKey } from "./save-host-key"
 export {
   firstmateKeyLine,
   configuredFor,
@@ -1074,7 +1038,6 @@ export {
   existingHostKeyArgs,
   jobLogin,
   withPinnedPasswordLogin,
-  parseHostKey,
   probeSshLogin,
   requestSigning,
   ansibleKeyList,

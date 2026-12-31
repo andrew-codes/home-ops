@@ -24,6 +24,7 @@ import re
 import shlex
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -32,6 +33,8 @@ import time
 HERE = Path(__file__).resolve().parent
 REPOSITORY = HERE.parent.parent
 VAULT = 'home-ops'
+# Where every deploy reads the host key of each machine.
+PLACES = json.loads((REPOSITORY / 'packages/ssh-public-keys/machines.json').read_text())
 MARKER = 'home-ops-firstmate:'
 # The one command the Windows CI probe's key runs on k8s-main, and where its file goes.
 STORAGE_AGENT = '/usr/local/lib/storage-check/agent.py'
@@ -75,7 +78,7 @@ MACHINES = (
     # The Windows CI probe's login on k8s-main: an account of its own, whose key runs the storage
     # check and nothing else.
     {'name': 'k8s-main-storage', 'label': 'k8s-main storage check', 'route': 'qm', 'system': 'unix',
-     'accounts': ['storage-check'], 'vmid': 'from-address', 'prefix': '1', 'address': '{k8s/ip}',
+     'accounts': ['storage-check'], 'vmid': 'from-address', 'prefix': '1', 'address': '{k8s/ip}', 'deployed_as': 'k8s-main',
      'command': f'/usr/bin/python3 -I {STORAGE_AGENT}', 'prepare': 'storage-check.sh'},
     {'name': 'tailscale', 'label': 'Tailscale exit node', 'route': 'pct', 'system': 'unix', 'accounts': ['root'],
      'vmid': 'from-address', 'address': '{tailscale/ip}'},
@@ -113,6 +116,10 @@ class Failed(Exception):
     """A step that should have worked did not."""
 
 
+class NoKey(Failed):
+    """The vault was read, and what it holds in place of a host key is not one."""
+
+
 def last_words(data):
     lines = [line.strip() for line in data.decode(errors='replace').splitlines() if line.strip()]
     return lines[-1][:200] if lines else 'no message'
@@ -142,6 +149,29 @@ def key_data(line):
     """The type and data of the public key on a line, or None."""
     match = re.search(r'(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp\d+)\s+([A-Za-z0-9+/]+={0,3})', line or '')
     return f'{match.group(1)} {match.group(2)}' if match else None
+
+
+def saved_key(text):
+    """The key of a vault field that holds one public key line and nothing else, as deploys read it, or None."""
+    match = re.fullmatch(r'(ssh-(?:ed25519|rsa)|ecdsa-sha2-nistp\d+)[ \t]+([A-Za-z0-9+/]+={0,2})(?:[ \t].*)?', text.strip())
+    if not match:
+        return None
+    kind, data = match.groups()
+    try:
+        blob = base64.b64decode(data, validate=True)
+    except ValueError:
+        return None
+    # The data names its own type first. A key cut short in a copy is no key.
+    if not blob.startswith(struct.pack('>I', len(kind)) + kind.encode()) or kind == 'ssh-ed25519' and len(blob) != 51:
+        return None
+    return f'{kind} {data}'
+
+
+def one_address(text):
+    """An IP address or a host name, and nothing ssh could read as an option or a pattern."""
+    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.:-]*', text or ''):
+        raise Failed(f'{text!r} is not one address or host name')
+    return text
 
 
 class Vault:
@@ -349,12 +379,15 @@ class Ssh:
 
     def reach(self, target, options, what):
         """Ask the host for its key over the route, offering it none, so that nothing is signed."""
+        # A jump host's own ssh writes to the same error stream, and not to this file.
+        log = self.temporary('')
         done = run(options + ['-o', 'BatchMode=yes', '-o', 'PubkeyAuthentication=no',
                               '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no',
-                              target, 'exit'])
-        if b'Host key verification failed' in done.stderr:
+                              '-E', str(log), target, 'exit'])
+        said = log.read_text(errors='replace')
+        if 'Host key verification failed' in said:
             raise Failed(f'{target} did not present the host key saved for it')
-        if done.returncode and b'Permission denied (' not in done.stderr:
+        if done.returncode and 'Permission denied (' not in said:
             raise Skip(f'{what} is off or unreachable')
 
     def signs_in(self, route, environment, session):
@@ -541,6 +574,8 @@ class Machine:
         self.system = entry['system']
         self.entry = entry
         self.item = f'{self.name}-firstmate-ssh'
+        # Where its guest is looked for. scripts/bin/save-host-key names the one node a provision checked.
+        self.nodes = ('pve-next', 'pve-node-2')
         # How many answers its guest agent has lost.
         self.lost = 0
 
@@ -558,7 +593,9 @@ class Machine:
         else:
             self.targets = [{'field': 'host-key', 'address': fill(entry['address'])}]
         for target in self.targets:
-            target['address'] = str(ipaddress.ip_address(target['address']))
+            # A guest's number is made from the parts of its address, so a name does not do there.
+            target['address'] = (str(ipaddress.ip_address(target['address'])) if entry.get('vmid') == 'from-address'
+                                 else one_address(target['address']))
         self.accounts = [fill(account) for account in entry['accounts']]
         self.login = fill(entry['login']) if 'login' in entry else self.accounts[0]
         self.vmid = entry.get('vmid')
@@ -572,7 +609,7 @@ class Machine:
         """The signed-in node that holds this guest."""
         tool = self.route
         reasons = []
-        for node in ('pve-next', 'pve-node-2'):
+        for node in self.nodes:
             try:
                 route = self.setup.node_route(node)
             except (Skip, Failed) as error:
@@ -585,7 +622,7 @@ class Machine:
                 return node, route
         if reasons:
             raise Skip('its Proxmox node could not be reached (' + '; '.join(reasons) + ')')
-        raise Skip('no Proxmox node has it')
+        raise Skip(f'{" and ".join(self.nodes)} {"do" if len(self.nodes) > 1 else "does"} not have it')
 
     def execute(self, script, timeout=180):
         """Run one script on the machine, as (exit status, output), with the errors first where it failed."""
@@ -642,9 +679,12 @@ class Machine:
 
 
 class Setup:
-    def __init__(self, vault, ssh):
+    def __init__(self, vault, ssh, saved_only=False):
         self.vault = vault
         self.ssh = ssh
+        # Whether a host is trusted by its key in the vault alone, as a deploy trusts it, and never by a key this
+        # computer has learned.
+        self.saved_only = saved_only
         self.done = []
         self.left = []
         self.deferred = []
@@ -676,14 +716,17 @@ class Setup:
             self.say('FAIL', label, str(error) or type(error).__name__)
 
     def node_route(self, node):
-        address = str(ipaddress.ip_address(self.vault.get(f'{node}/host') or ''))
-        return self.ssh.connect('root', address, self.host_key_of(node, address))
+        address = one_address(self.vault.get(PLACES[node]['address']))
+        return self.ssh.connect('root', address, self.host_key_of(node, address, 'root'))
 
-    def host_key_of(self, node, address):
-        saved = key_data(self.vault.get(f'{node}/ssh-host-key'))
+    def host_key_of(self, name, address, login):
+        saved = self.deployed_host_key(name)
         if saved:
             return saved
-        return self.only_known_key(address, 'root', 'unix')
+        if self.saved_only:
+            raise Failed(f'no SSH host key is saved for {name}, so it was not asked; save it first: '
+                         f'scripts/bin/save-host-key {name}')
+        return self.only_known_key(address, login, 'unix')
 
     def only_known_key(self, address, login, system):
         keys, revoked = self.ssh.known_host_keys(address, login)
@@ -720,17 +763,16 @@ class Setup:
             self.say('OK', 'firstmate-vm/ssh-host-key', 'already saved')
         else:
             raise Failed('firstmate-vm/ssh-host-key holds another key than firstmate has now, so nothing was changed; '
-                         'if firstmate was rebuilt, delete that field and run again')
+                         'if firstmate was rebuilt, run scripts/bin/save-host-key firstmate-vm --through pve-next')
 
     def read_container_key(self, name):
         """The host key in a TrueNAS container's own files, over the sign-in to TrueNAS and its own saved key."""
         login, address = self.vault.get('truenas/username'), self.vault.get('truenas/ip')
         if not login or not address:
             raise Failed('the vault has no truenas/username or truenas/ip')
-        address = str(ipaddress.ip_address(address))
-        saved = key_data((self.vault.fields('truenas-firstmate-ssh') or {}).get('host-key'))
+        address = one_address(address)
         try:
-            route = self.ssh.connect(login, address, saved or self.only_known_key(address, login, 'unix'))
+            route = self.ssh.connect(login, address, self.host_key_of('truenas', address, login))
         except Skip as error:
             # TrueNAS is what the check reads, not the machine being skipped, so its absence is a failure.
             raise Failed(f'its host key could not be read from TrueNAS: {error}') from None
@@ -756,14 +798,36 @@ class Setup:
                          'was changed') from None
         return own
 
-    def saved_host_key(self, machine, field):
-        """The host key the vault holds for a machine, or None.
+    def deployed_host_key(self, name):
+        """The host key every deploy and every reviewed job holds a machine to, or None.
 
-        A container's changes with each rebuild, and 1Password's CLI edits no SSH Key item, so it is kept in the
-        machine's ordinary item and not beside its key.
+        A rebuild replaces the one in the machine's ordinary item, since 1Password's CLI edits no SSH Key item. The
+        copy beside the login key is the older of the two, so it counts only where the ordinary item has none. A field
+        that holds something else than a key is a NoKey: deploys refuse it, and the older copy does not stand in.
         """
-        if 'container' in machine.entry:
-            return key_data(self.vault.get(f'{machine.name}/ssh-host-key'))
+        for place in ('hostKey', 'olderHostKey'):
+            field = PLACES[name].get(place)
+            text = field and self.vault.get(field)
+            if text and text.strip():
+                key = saved_key(text)
+                if not key:
+                    raise NoKey(f'{field} holds something else than one public host key, so deploys refuse it; save '
+                                f'the key again: scripts/bin/save-host-key {name}')
+                return key
+        return None
+
+    def deployed_as(self, machine, field):
+        """The name in PLACES of the machine a host key field is about, or None for one whose deploy keeps its own."""
+        # The two nodes share one item, whose fields end in their names. A second login of a machine has an item of
+        # its own, but the host key is the machine's.
+        name = field[len('host-key-'):] if 'nodes' in machine.entry else machine.entry.get('deployed_as', machine.name)
+        return name if name in PLACES else None
+
+    def saved_host_key(self, machine, field):
+        """The host key the vault holds for a machine, or None."""
+        name = self.deployed_as(machine, field)
+        if name:
+            return self.deployed_host_key(name)
         return key_data((self.vault.fields(machine.item) or {}).get(field))
 
     # Vault writes.
@@ -777,10 +841,14 @@ class Setup:
         problems, failures, compared = [], [], {}
         contained = 'container' in machine.entry
         for target in machine.targets:
-            saved = self.saved_host_key(machine, target['field'])
+            try:
+                saved = self.saved_host_key(machine, target['field'])
+            except Failed:
+                self.distrusted[machine.name] = 'its host key check failed above'
+                raise
             try:
                 if 'node' in target:
-                    found = self.host_key_of(target['node'], target['address'])
+                    found = self.host_key_of(target['node'], target['address'], machine.login)
                 elif contained:
                     found = compared[target['field']] = self.container_host_key(machine, target)
                 elif machine.route != 'ssh':
@@ -797,6 +865,10 @@ class Setup:
                 continue
             if saved and saved != found and not contained:
                 self.distrusted[machine.name] = 'its host key check failed above'
+                name = self.deployed_as(machine, target['field'])
+                if name:
+                    raise Failed(f'{target["address"]} has another host key than the one saved for {name}, so nothing '
+                                 f'was changed; if it was rebuilt, run scripts/bin/save-host-key {name}')
                 raise Failed(f'{machine.item} field {target["field"]} holds another host key than {target["address"]} '
                              f'has now, and the item was left as it is; {REPLACING}')
             if saved != found and not contained:
@@ -811,8 +883,11 @@ class Setup:
             self.vault.create_key(machine.item, texts)
             self.say('OK', machine.label, f'saved a new key as {machine.item}')
         elif texts:
+            names = [None if field == 'address' else self.deployed_as(machine, field) for field in texts]
+            mend = REPLACING if None in names else ' and '.join(
+                f'scripts/bin/save-host-key {name}' for name in names) + ' saves it where deploys and jobs read it'
             raise Failed(f'{machine.item} lacks {", ".join(texts)} and 1Password\'s CLI cannot edit an SSH Key item, '
-                         f'so it was left as it is; {REPLACING}')
+                         f'so it was left as it is; {mend}')
         else:
             self.say('OK', machine.label, f'{machine.item} is already saved')
         if contained:
@@ -827,8 +902,8 @@ class Setup:
             raise Failed('; '.join(failures))
 
     def save_pbs_values(self, pbs):
-        saved = self.vault.get('pbs/ssh-host-key')
-        if saved:
+        if self.vault.get('pbs/ssh-host-key'):
+            self.deployed_host_key('pbs')
             self.say('OK', 'pbs/ssh-host-key', 'already saved')
         else:
             found = key_data((self.vault.fields(pbs.item) or {}).get('host-key'))
@@ -1201,16 +1276,24 @@ def remove_crew_key(setup):
     setup.say('OK', 'crew signing key', 'removed from this computer; your own commit signing is untouched')
 
 
+def use_own_session():
+    """Use Andrew's own 1Password session, never the service token of a job."""
+    for name in [name for name in os.environ if name.startswith(('OP_SERVICE_ACCOUNT', 'OP_CONNECT'))]:
+        del os.environ[name]
+
+
+def programs(*names):
+    """The 1Password program, with those of it and the names that this computer lacks."""
+    program = shutil.which('op') or '/opt/homebrew/bin/op'
+    missing = [name for name in names if not shutil.which(name)]
+    return program, missing + ([] if os.access(program, os.X_OK) else ['op'])
+
+
 def main():
     argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter).parse_args()
     started = time.monotonic()
-    # Andrew's own session is used, never the service token of a job.
-    for name in [name for name in os.environ if name.startswith(('OP_SERVICE_ACCOUNT', 'OP_CONNECT'))]:
-        del os.environ[name]
-    program = shutil.which('op') or '/opt/homebrew/bin/op'
-    missing = [name for name in ('ssh', 'ssh-keygen', 'ssh-add', 'node', 'yarn') if not shutil.which(name)]
-    if not os.access(program, os.X_OK):
-        missing.append('op')
+    use_own_session()
+    program, missing = programs('ssh', 'ssh-keygen', 'ssh-add', 'node', 'yarn')
     if missing:
         print(f'This computer lacks {", ".join(missing)}. Nothing was changed.')
         return 1

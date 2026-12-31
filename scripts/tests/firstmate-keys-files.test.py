@@ -4,6 +4,7 @@ The set-up command keeps old logins and Andrew's own signing: installing a key a
 block may touch nothing else. A write sent again after a lost answer changes nothing more, and Pi-hole 2's
 host key is trusted only when its container's own files hold the one it presents.
 """
+import functools
 import importlib.machinery
 import importlib.util
 import itertools
@@ -36,6 +37,13 @@ loader.exec_module(set_up)
 SEED = 1148
 CASES = 40
 KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI'
+
+
+def whole_key(word):
+    """One as long as a real one, which a saved host key has to be."""
+    return f'{KEY}{word:A<43}'
+
+
 MARKER = 'home-ops-firstmate:mac-mini'
 LINE = f'restrict,from="10.0.0.5" {KEY}TheNewKey {MARKER}'
 # The shapes an authorized_keys file holds, none of them this machine's own line.
@@ -269,7 +277,7 @@ class UndoingAnInstall(unittest.TestCase):
 class BeforeAnyKeyIsWritten(unittest.TestCase):
     """What stops an install before it can change who signs in."""
 
-    PIN = f'{KEY}SavedHostKey'
+    PIN = whole_key('SavedHostKey')
 
     def install(self, machine, fields, setup=None):
         """Setup.install with these vault fields: the machines written to, and what was said."""
@@ -281,7 +289,9 @@ class BeforeAnyKeyIsWritten(unittest.TestCase):
         return written, '\n'.join(said)
 
     def setup_with(self, fields):
-        return set_up.Setup(SimpleNamespace(fields=lambda _: {'public key': f'{KEY}Machine', **fields}),
+        items = {title: {'public key': f'{KEY}Machine', **fields}
+                 for title in ('k8s-main-firstmate-ssh', 'proxmox-firstmate-ssh')}
+        return set_up.Setup(vault_over(items, []),
                             SimpleNamespace(readable=lambda _: True))
 
     def guest(self, **parts):
@@ -332,15 +342,16 @@ class BeforeAnyKeyIsWritten(unittest.TestCase):
     # setup when the offline node returns", and the same for a node that is not verified.
     def test_one_proxmox_node_that_is_off_or_unverified_leaves_both_unwritten(self):
         nodes = SimpleNamespace(name='proxmox', label='Proxmox nodes', item='proxmox-firstmate-ssh', route='ssh',
-                                login='root', entry={'nodes': ['one', 'two']}, targets=[
-                                    {'field': f'host-key-{node}', 'node': node, 'address': node} for node in ('one', 'two')])
-        both = {'host-key-one': self.PIN, 'host-key-two': self.PIN}
+                                login='root', entry={'nodes': ['pve-next', 'pve-node-2']}, targets=[
+                                    {'field': f'host-key-{node}', 'node': node, 'address': node}
+                                    for node in ('pve-next', 'pve-node-2')])
+        both = {'host-key-pve-next': self.PIN, 'host-key-pve-node-2': self.PIN}
 
         off = set_up.Skip('it is off or unreachable')
-        wrong_key = set_up.Failed('two did not present the host key saved for it')
-        for fields, error in (({'host-key-one': self.PIN}, None), (both, wrong_key), (both, off)):
+        wrong_key = set_up.Failed('pve-node-2 did not present the host key saved for it')
+        for fields, error in (({'host-key-pve-next': self.PIN}, None), (both, wrong_key), (both, off)):
             def connect(_, machine, target, host_key):
-                if error and target['node'] == 'two':
+                if error and target['node'] == 'pve-node-2':
                     raise error
 
             with self.subTest(fields=sorted(fields), error=error):
@@ -349,7 +360,7 @@ class BeforeAnyKeyIsWritten(unittest.TestCase):
                 self.assertEqual(written, [])
                 self.assertIn('neither was changed', said)
         with mock.patch.object(set_up.Setup, 'runner', lambda *_: None):
-            self.assertEqual(self.install(nodes, both)[0], ['one', 'two'])
+            self.assertEqual(self.install(nodes, both)[0], ['pve-next', 'pve-node-2'])
 
     # Intent: the review finding that the bootstrap must reject a non-IPv4 firstmate address before writing.
     def test_an_address_that_is_not_ipv4_changes_nothing(self):
@@ -449,6 +460,28 @@ class LostGuestAnswers(unittest.TestCase):
         self.assertIn('check the keys of root on CI cluster', ' '.join(setup.failed))
 
 
+class AskingAHostForItsKey(unittest.TestCase):
+    """What ssh said counts for the host that was asked, and not for a jump host on the way there."""
+
+    # HOO-1363: a key is saved only once the machine at its address has shown it. The jump host's own ssh writes to the
+    # error stream, and the one that asks to the file it is given.
+    def test_every_answer_of_the_host_and_of_a_jump_host(self):
+        refused, taken = 'Host key verification failed.\n', 'root@192.0.2.7: Permission denied (publickey).\n'
+        lost = 'Connection closed by UNKNOWN port 65535\n'
+        for host, jump in itertools.product((refused, taken, lost), (refused, taken, '')):
+            def run(command, **_):
+                Path(command[command.index('-E') + 1]).write_text(host)
+                return subprocess.CompletedProcess(command, 255, b'', jump.encode())
+
+            with self.subTest(host=host, jump=jump), tempfile.TemporaryDirectory() as folder, \
+                    mock.patch.object(set_up, 'run', run):
+                ask = functools.partial(set_up.Ssh(folder, None).reach, 'root@192.0.2.7', ['ssh'], 'it')
+                if host == taken:
+                    ask()
+                else:
+                    self.assertRaises(set_up.Failed if host == refused else set_up.Skip, ask)
+
+
 def vault_over(items, writes, fault=lambda *_: None):
     """The command's own Vault, cache and all, over items held here. Only the 1Password program is stood in for: it
     edits no SSH Key item, as the real CLI does not, and fault raises for the calls it chooses."""
@@ -481,7 +514,7 @@ def vault_over(items, writes, fault=lambda *_: None):
 class TrustingTheContainersKey(unittest.TestCase):
     """Pi-hole 2's host key is saved only when its container's own files hold the one it presents."""
 
-    OWN, STALE, OTHER = f'{KEY}ContainersOwn', f'{KEY}BeforeTheRebuild', f'{KEY}SomeoneElses'
+    OWN, STALE, OTHER = whole_key('ContainersOwn'), whole_key('BeforeTheRebuild'), whole_key('SomeoneElses')
 
     # Intent: "Never trust Pi-hole 2's new host key only because its address presents it: compare it with the key read
     # from the container's own files over the TrueNAS sign-in, and change nothing when they differ."
@@ -513,7 +546,7 @@ class TrustingTheContainersKey(unittest.TestCase):
 
     def save_and_install(self, saved, presented, nas, revoked, vault_state, key_item):
         """Pi-hole 2 saved and installed in one run: the vault writes, the pins signed in with, and the setup."""
-        items = {'truenas-firstmate-ssh': {'host-key': f'{KEY}TheNas'},
+        items = {'truenas-firstmate-ssh': {'host-key': whole_key('TheNas')},
                  'truenas': {'ip': '10.0.0.2', 'username': 'admin'},
                  'pihole2': {'ip': '10.0.0.3', **({'ssh-host-key': saved} if saved else {})}}
         if key_item:
@@ -575,14 +608,14 @@ class TrustingTheContainersKey(unittest.TestCase):
 class KeepingAnSshKeyItemWhole(unittest.TestCase):
     """No run asks 1Password to edit an SSH Key item, and a rerun finishes a machine the first could not read."""
 
-    HOST = f'{KEY}TheMachine'
+    HOST = whole_key('TheMachine')
 
     def run_twice(self, names, first_reads, second_reads):
         """Two saves of one machine, whose targets' host keys can be read or not on each."""
         items, reads = {}, []
-        targets = [{'field': f'host-key-{name}', 'address': name} for name in names]
+        targets = [{'field': f'host-key-{name}', 'address': name, 'node': name} for name in names]
         machine = SimpleNamespace(name='proxmox', label='Proxmox nodes', item='proxmox-firstmate-ssh', route='ssh',
-                                  system='unix', login='root', entry={}, targets=targets)
+                                  system='unix', login='root', entry={'nodes': names}, targets=targets)
 
         def only_known_key(address, *_):
             if address not in reads:
@@ -604,7 +637,7 @@ class KeepingAnSshKeyItemWhole(unittest.TestCase):
     # readable or not on each of two runs.
     def test_every_way_a_host_key_is_unread_and_read_later(self):
         for count in (1, 2):
-            names = ('one', 'two')[:count]
+            names = ('pve-next', 'pve-node-2')[:count]
             subsets = [chosen for size in range(count + 1) for chosen in itertools.combinations(names, size)]
             for first, second in itertools.product(subsets, subsets):
                 with self.subTest(names=names, first=first, second=second):
@@ -616,24 +649,40 @@ class KeepingAnSshKeyItemWhole(unittest.TestCase):
                     else:
                         self.assertIsNone(item)
 
-    # HOO-1426: "Delete no vault item without the captain's yes". An item short of a field or holding another host
-    # key holds the key firstmate signs in with, so the run names the field and leaves it.
-    def test_an_item_that_needs_an_edit_is_named_by_field_and_left(self):
-        for held in ({'address': '10.0.0.9'}, {'address': '10.0.0.9', 'host-key': f'{KEY}BeforeTheRebuild'}):
-            with self.subTest(held=sorted(held)):
-                items = {'k8s-main-firstmate-ssh': {'public key': f'{KEY}Machine', **held}}
+    # HOO-1426: "Delete no vault item without the captain's yes". The item holds the key firstmate signs in with, so a
+    # run that finds no host key saved, or another one, leaves it. Bounded over every guest and every state of its two
+    # fields: the one the deploys and the jobs read says what is right, and the older one only where that is missing.
+    def test_every_state_of_a_guests_two_host_key_fields(self):
+        stale = whole_key('BeforeTheRebuild')
+        guests = [entry['name'] for entry in set_up.MACHINES if entry['route'] in ('qm', 'pct')]
+        for name, own, older in itertools.product(guests, (None, stale, self.HOST, 'to be filled in'),
+                                                  (None, stale, self.HOST)):
+            place = set_up.PLACES.get(name)
+            if own and not place:
+                continue
+            with self.subTest(name=name, own=own, older=older):
+                item = f'{name}-firstmate-ssh'
+                items = {item: {'public key': f'{KEY}Machine', 'address': '192.0.2.9',
+                                **({'host-key': older} if older else {})}}
+                if own:
+                    title, field = place['hostKey'].split('/')
+                    items[title] = {field: own}
                 writes = []
-                machine = SimpleNamespace(name='k8s-main', label='k8s-main', item='k8s-main-firstmate-ssh', route='qm',
-                                          entry={}, targets=[{'field': 'host-key', 'address': '10.0.0.9'}],
+                machine = SimpleNamespace(name=name, label=name, item=item, route='qm', entry={},
+                                          targets=[{'field': 'host-key', 'address': '192.0.2.9'}],
                                           read_host_key=lambda: self.HOST)
                 setup = set_up.Setup(vault_over(items, writes), None)
                 with mock.patch('builtins.print'):
                     setup.step(machine.label, lambda: setup.save_keys(machine))
-                [said] = setup.failed
-                self.assertIn('host-key', said)
-                self.assertIn('left as it', said)
-                self.assertNotIn('delete', said)
                 self.assertEqual(writes, [])
+                if (own or older) == self.HOST:
+                    self.assertEqual((setup.failed, setup.distrusted), ([], {}))
+                    continue
+                [said] = setup.failed
+                # One command saves it for a machine of the table. The others keep theirs in this item alone.
+                self.assertIn(f'scripts/bin/save-host-key {name}' if place else '"To replace a key"', said)
+                self.assertNotIn('delete', said)
+                self.assertEqual(bool(own or older), name in setup.distrusted)
 
 
 class RemovingTheCrewKey(unittest.TestCase):

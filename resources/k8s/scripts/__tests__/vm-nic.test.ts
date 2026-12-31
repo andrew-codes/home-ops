@@ -21,7 +21,6 @@ const api = () => {
     "pve-next/host": "pve-next.local",
     "pve-next/password": "pw",
     "pve-node-2/hostname": "node-b",
-    "pve-node-2/host": "pve-node-2.local",
     "proxmox/ssh-key/public": KEY,
     // A bad line in a key field: the NIC-only workflow does not install keys.
     "dev/ssh-key/public": "not a key",

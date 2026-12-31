@@ -176,9 +176,9 @@ Do this from the captain's machine, not an agent session. Everything below write
 Before step 1, in the terminal you run every `nx` command from: `export OP_VAULT=<vault>`, because the `nx` commands read the 1Password vault from `OP_VAULT` and stop without it. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot see that vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 
 1. **Set `pihole2/nic`** in 1Password (see above), and check the NAS runs 27.0 (`yarn nx run truenas:upgrade-check`).
-2. **Only if a Pi-hole 2 runs on Proxmox, stop it and stop it autostarting**, so the address is free. The old container was destroyed on 2026-12-15, so there is one only after a [rollback](#rollback). Run `pct stop <vmid>` on `pve-next` (the vmid is `pihole2/ip` without its first octet, dots removed), or press Stop in the web interface. Then run `pct set <vmid> --onboot 0` on `pve-next`. Without this, that container autostarts when `pve-next` reboots (or if anyone starts it), and it would share `pihole2/ip` with the NAS container: a duplicate address that takes out half of DNS. If the container on the NAS is still there from before the rollback, turn its autostart on again (`midclt call container.update <id> '{"autostart": true}'` on the NAS), because the rollback turned it off and the play never changes the settings of an existing container. Undo the rollback's monitoring change too. Pi-hole 1 now answers all DNS alone. The alerts are per Pi-hole, so `PiholeDnsNotAnswering` and `PiholeHostDown` for `pihole-2` fire (critical), and `PiholeWebApiNotAnswering` (warning) after 10 minutes once it has been down for 2 and 3 minutes; silence them in Alertmanager first, or expect them until step 4 finishes.
+2. **Check Pi-hole 1 answers**: `dig @<pihole/ip> example.com +short`. It answers all DNS alone until step 4 finishes. The alerts are per Pi-hole, so `PiholeDnsNotAnswering` and `PiholeHostDown` for `pihole-2` fire (critical), and `PiholeWebApiNotAnswering` (warning) after 10 minutes once it has been down for 2 and 3 minutes; silence them in Alertmanager first, or expect them until step 4 finishes.
 3. **Dry run (optional, read-only):** `ansible-playbook --check -i "<truenas/ip>," -e ansible_user=<user> -e container_name=pihole2 -e container_ip=<pihole2/ip> -e container_gateway=<unifi/ip> -e '{"container_ssh_keys":["<a public key>"]}' -e container_nic_attach=<nic> apps/truenas/src/containers/index.yml`.
-4. **Provision and deploy:** `OP_VAULT=<vault> yarn nx run pihole:provision-pihole2`. It creates the container, waits for SSH, and runs the [deploy](#deploy-yarn-nx-run-piholedeploy) on both Pi-holes: it installs Pi-hole on the fresh Pi-hole 2 and keeps the working Pi-hole 1 running (no installer, and `pihole-FTL` is not stopped). It also sets the home gateway names on both, when `home-gateway/ip` is set. Do not use `pihole:provision` for this, see below. To deploy again without provisioning: `yarn nx run pihole:deploy`. Before the first run, check Pi-hole 1 answers (`dig @<pihole/ip> example.com`).
+4. **Provision and deploy:** `OP_VAULT=<vault> yarn nx run pihole:provision-pihole2`. It creates the container, waits for SSH, saves the container's new [host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes), which it reads from the container's files on the NAS, and runs the [deploy](#deploy-yarn-nx-run-piholedeploy) on both Pi-holes: it installs Pi-hole on the fresh Pi-hole 2 and keeps the working Pi-hole 1 running (no installer, and `pihole-FTL` is not stopped). It also sets the home gateway names on both, when `home-gateway/ip` is set. Do not use `pihole:provision` for this, see below. To deploy again without provisioning: `yarn nx run pihole:deploy`. Before the first run, check Pi-hole 1 answers (`dig @<pihole/ip> example.com`).
 5. **Check the home gateway names** on both Pi-holes: `yarn nx run pihole:list-dns-records` prints the same list from both and reports that they are identical. The names are `ha`, `grafana`, `zwave`, `ps`, `nas`, `synology`, `homebox` and `c4` under `smith-simms.family`. If `home-gateway/ip` was missing or empty during the deploy, set it and run [`yarn nx run pihole:dns-records`](#dns-records-alone-yarn-nx-run-piholedns-records), which writes only these records. Like the deploy, **it replaces the whole record list on each Pi-hole** and prints the previous list first.
 6. **Verify DNS from a client** (replace `<pihole2/ip>`):
    ```bash
@@ -192,42 +192,36 @@ Before step 1, in the terminal you run every `nx` command from: `export OP_VAULT
 
 ### Pi-hole 1 Terraform (`pihole:provision`)
 
-`yarn nx run pihole:provision --createPihole1=true` creates Pi-hole 1 with Terraform (`src/provision`), starts it, runs the
-same Pi-hole 2 step as `provision-pihole2`, then deploys. Use it only when Pi-hole 1 is gone from `pve-next`: it applies only a
-plan that creates Pi-hole 1, so once the state holds it again a second run stops and changes nothing. If a run made the
-container and then stopped, run `pct start <vmid>` on `pve-next`, then `provision-pihole2`. **Without the
-option it stops before it reads anything**, because Pi-hole 1 there was restored from a PBS backup: the Terraform state (key
-`pihole/terraform.tfstate` of the shared bucket) does not hold it, and Proxmox refuses a second container with its ID. For
-Pi-hole 2 alone, run `provision-pihole2`. Do not import the restored container: Terraform then follows the old container id
-and plans to replace the running container.
+`yarn nx run pihole:provision --createPihole1=true` creates Pi-hole 1 with Terraform (`src/provision`), starts it, runs
+the same Pi-hole 2 step as `provision-pihole2`, then deploys. Use it only when Pi-hole 1 is gone from `pve-next`: it
+applies only a plan that creates Pi-hole 1, so once the state holds it again a second run stops and changes nothing. If
+a run made the container and then stopped, run `pct start <vmid>` on `pve-next`, then
+`scripts/bin/save-host-key pihole --through pve-next`, then `provision-pihole2`. **Without the option it stops before it
+reads anything**, because Pi-hole 1 there was restored from a PBS backup: the Terraform state (key `pihole/terraform.tfstate` of the
+shared bucket) does not hold it, and Proxmox refuses a second container with its ID. For Pi-hole 2 alone, run
+`provision-pihole2`. Do not import the restored container: Terraform then follows the old container id and plans to
+replace the running container.
 
-Before a run, the computer needs what [the Tailscale exit node](../tailscale/README.md) needs for pve-next: it trusts the
-cluster's CA ([The Proxmox certificate](../../resources/k8s/README.md#the-proxmox-certificate)) and it knows the SSH host
-key of pve-next and holds a key that logs in as root there; a run stops at a host key that `~/.ssh/known_hosts` does not hold.
-When your SSH agent holds a key of `proxmox-ssh-key/public` (1Password), the run asks for its approval before it plans
-anything. Terraform signs in with the `pve-next/host` and `pve-next/password` fields.
+Before a run, the computer needs what [the Tailscale exit node](../tailscale/README.md) needs for pve-next: it trusts
+the cluster's CA ([The Proxmox certificate](../../resources/k8s/README.md#the-proxmox-certificate)) and holds a key that
+logs in as root there. The run checks the saved
+[host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) of pve-next and of the NAS before it
+plans anything, and saves the new container's key, which it reads through pve-next. When your SSH agent holds a key of
+`proxmox-ssh-key/public` (1Password), the run asks for its approval before it plans anything. Terraform signs in with
+the `pve-next/host` and `pve-next/password` fields.
 
-### Rollback
+### Recovery
 
-The old Pi-hole 2 container on Proxmox is gone: it was destroyed on 2026-12-15. There are two ways back.
+The only supported recovery for Pi-hole 2 is to make its container on the NAS again. The old container on Proxmox was destroyed on 2026-12-15. Don't restore its old backup: the command that saves Pi-hole 2's [host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) reads it from the NAS alone, so every deploy to both Pi-holes would refuse a restored container.
 
-**Only the container on the NAS is broken.** Make it again. First check Pi-hole 1 answers, because it serves all DNS alone until the new one is up: `dig @<pihole/ip> example.com +short`. Delete the container in the NAS web interface (Containers). Then run `yarn nx run pihole:provision-pihole2` and `yarn nx run pve:deploy-guest-observability`. Its settings come from this repo; the query history is lost.
+1. Check Pi-hole 1 answers, because it serves all DNS alone until the new container is up: `dig @<pihole/ip> example.com +short`.
+2. Delete the container in the NAS web interface (Containers).
+3. Run `yarn nx run pihole:provision-pihole2`. It makes the container, saves its new host key and deploys to both Pi-holes.
+4. Run `yarn nx run pve:deploy-guest-observability`.
 
-**Pi-hole 2 has to leave the NAS.** Restore the old container from its last backup, made on 2026-12-14, onto `pve-next`. It holds Pi-hole as it was when the container was stopped on 2026-12-10. The vmid is `pihole2/ip` without its first octet, dots removed. Run the `pvesm` and `pct` commands as root on `pve-next`. Leave the container on the NAS running until step 4.
+Its settings come from this repo; the query history is lost. If the NAS itself is down, Pi-hole 1 answers alone until the NAS is back.
 
-1. Check Pi-hole 1 answers, because it serves all DNS alone during the switch: `dig @<pihole/ip> example.com +short`.
-2. Find the backup: `pvesm list pbs-nas --vmid <vmid>`. If the list is empty, the backups were removed and this way is closed: make the container on the NAS again instead.
-3. Restore it: `pct restore <vmid> <backup> --storage local-lvm --onboot 0`, with the whole name from step 2 (`pbs-nas:backup/ct/...`). It stays stopped. If it fails, nothing has changed for DNS. The backups are encrypted, so the usual cause is the [key](../pve/README.md#restoring-guests-from-the-old-backups).
-4. Stop the container on the NAS. Use the web interface (Containers), or on the NAS `midclt call container.query` for the id, then `midclt call --job container.stop <id>`. Go on only when it is stopped (`container.query` shows the state `STOPPED`), or two hosts share `pihole2/ip`.
-5. Start the restored container: `pct start <vmid>`. Check it answers: `dig @<pihole2/ip> example.com +short`. If it does not, repeat the check for two minutes: a computer that just used the address still sends to the old container until its ARP entry expires.
-   - If it answers, swap the autostart: `pct set <vmid> --onboot 1`, and on the NAS `midclt call container.update <id> '{"autostart": false}'` (or the web interface). With autostart still on, the NAS starts its container at its next boot, and two hosts share `pihole2/ip`.
-   - If it still does not answer, run `pct stop <vmid>`, then start the container on the NAS again in the web interface, or with `midclt call container.start <id>`. No autostart setting has changed yet, so there is nothing else to put back.
-6. Bring its settings up to date: `yarn nx run pihole:deploy` and `yarn nx run pve:deploy-guest-observability`.
-7. Change the monitoring in this repo. Pi-hole 2's CPU comes from the NAS's container series, which have stopped: point `PiholeHighLoad` and the `Pi-hole` dashboard at Proxmox's `host="pihole2"` series, as for Pi-hole 1. Take the vmid out of the three backup rules in [`pbs-vmrules.yaml`](../../deployments/production/alerting/pbs-vmrules.yaml), or nothing alerts when a backup of the restored container fails. The address is the same, so the scrape jobs, probes and other alerts keep working.
-
-Nothing in the repo deletes either container. Terraform does not manage the Proxmox one: `provision.tf` has a `removed` block with `destroy = false`, so an apply never stops or deletes it.
-
-The Proxmox commands were run on a disposable Proxmox VE 9 host with a small test container, not on `pve-next`. The NAS commands come from the [TrueNAS 27.0 API reference](https://api.truenas.com/v27.0/api_methods_container.update.html) and were not run.
+Nothing in the repo deletes the container on the NAS, and Terraform does not manage the old Proxmox one: `provision.tf` has a `removed` block with `destroy = false`, so an apply never stops or deletes it.
 
 ### The NAS rebooting takes Pi-hole 2 down
 

@@ -245,12 +245,12 @@ and unpacks the pinned vendor ZIP. The fallback adds its install directory to th
 not to a shell profile. Deploy runs `op --version` and reports PASS or FAIL.
 
 For only this install and version check, run `OP_VAULT=home-ops yarn nx run windows-dev:deploy-op`
-from Andrew's MacBook Pro with approval. It requires direct SSH and an already verified server key in
-`~/.ssh/known_hosts`. It refuses configured proxies. It does not change SSH trust or setup, or restart Windows.
+from Andrew's MacBook Pro with approval. It requires direct SSH and the guest's saved
+[host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes). It refuses configured proxies. It does not change SSH trust or setup, or restart Windows.
 It does not install the app, configure a 1Password account, or allow windows-dev to run live Home Ops commands.
 
 In a [reviewed job](../../scripts/bin/home-ops-jobs.md) on firstmate, this target and the others that log in to the guest
-over SSH check the host key the job was given, not `~/.ssh/known_hosts`, and never set up or repair SSH.
+over SSH check the host key the job was given, and never set up or repair SSH.
 
 ## C++ tools
 
@@ -388,7 +388,7 @@ To run `verify` alone later, run the same lines without the `deploy-trim` one.
 `deploy-trim` prints what each setting was, and Windows' last boot time before and after the change: the two times
 match when nothing restarted it. Keep the output of the first run, which [Undoing it](#undoing-it) needs.
 
-Both need an SSH server that already works and a host key already in `~/.ssh/known_hosts`, and neither restarts
+Both need an SSH server that already works and the guest's saved host key, and neither restarts
 Windows. `verify` changes nothing, and fails naming what can still send trims.
 
 ### Running one planned trim by hand
@@ -610,16 +610,18 @@ run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 5. `OP_VAULT=home-ops yarn nx run windows-dev:finish-install` takes the ISOs out of the VM's settings,
    turns the guest agent on there and deletes the autounattend ISO.
 6. Press **Reboot** on the VM in Proxmox. `finish-install` does not restart the VM. Until this reboot the
-   ISOs stay attached and the guest agent does not answer.
+   ISOs stay attached and the guest agent does not answer. `finish-install` waits for it, then reads the guest's SSH
+   [host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) through the node and saves it.
 7. Reserve an address for the VM, put it in `windows-dev/ip`, and run
    `OP_VAULT=home-ops yarn nx run windows-dev:deploy`.
 
 `deploy` makes sure SSH is up itself. It first probes a login with the `windows-dev/public` key
-(read-only: it runs `exit`, trusts no host key). When that works, nothing else happens and the guest
-is not touched. When it does not (no SSH server, a first logon that did not finish, a missing key),
+(read-only: it runs `exit`). When that works, nothing else happens and the guest
+is not touched. A guest that presents another host key than the saved one stops `deploy` there. When the
+login does not work (no SSH server, a first logon that did not finish, a missing key),
 `deploy` runs the same idempotent step as `yarn nx run windows-dev:enable-ssh` on `pve-next` through the
-guest agent. It waits up to 5 minutes for the agent, up to 15 minutes for the setup script to end and
-then up to 2 minutes for port 22, and fails with an error naming the guest log if a wait runs out. Only
+guest agent, which also saves the key a new SSH server made. It waits up to 5 minutes for the agent, up to
+15 minutes for the setup script to end and then up to 2 minutes for port 22, and fails with an error naming the guest log if a wait runs out. Only
 then does it run the play. SSH never uses the password.
 
 ### What `deploy` sets up

@@ -40,10 +40,14 @@ const run = async (
   })
   await runPlaybook(path.join(resetDir, "verify.yml"), [nodeHost])
   await withGuestSession((session) =>
-    runPlaybook(path.join(deploymentDir, "verify.yml"), [network.address], {
-      ...guestConnection,
-      ...session,
-    }),
+    runPlaybook(
+      path.join(deploymentDir, "verify.yml"),
+      { playChecks: [network.address] },
+      {
+        ...guestConnection,
+        ...session,
+      },
+    ),
   )
 }
 

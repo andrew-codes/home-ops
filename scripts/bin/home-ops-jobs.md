@@ -59,14 +59,16 @@ reach the machines today. While Infinitary runs on the MacBook Pro, it says so f
 so that Infinitary can be quit before the long part. In order, it:
 
 1. saves each key, with the machine's host key, in an item `<machine>-firstmate-ssh` in `home-ops`. Both
-   Proxmox nodes share `proxmox-firstmate-ssh`. It also saves `mac-mini-crew-signing` (the key the Mac
+   Proxmox nodes share `proxmox-firstmate-ssh`. The item of the storage check on `k8s-main` holds no host key,
+   since that machine's is saved once. It also saves `mac-mini-crew-signing` (the key the Mac
    mini already has), `pbs/ssh-host-key`, `andrew-mbp/public-key` and `firstmate-vm/ssh-host-key`, firstmate's
    own host key. It reads a Proxmox guest's host key through the guest agent or the node, not from the
    guest's address. 1Password's CLI cannot edit an SSH Key item, so an item is saved only once the machine's
-   host key can be read. A run that finds a field missing from an item, or another host key than the saved one,
-   names the field and leaves the item as it is. Pi-hole 2's host key is the exception: it is in
-   `pihole2/ssh-host-key`. The command never replaces a saved `firstmate-vm/ssh-host-key`: after a rebuild of
-   firstmate, delete that field and run the command again;
+   host key can be read. Where the machine's own item already holds a host key, as after
+   [a rebuild](#after-a-machines-host-key-changes) and always for Pi-hole 2, that one counts. A run that finds a
+   field missing from an item, or a machine with another host key than the saved one, names it, says what to do
+   and leaves the items as they are. The command never replaces a saved `firstmate-vm/ssh-host-key`: after a
+   rebuild of firstmate, run [`save-host-key firstmate-vm --through pve-next`](save-host-key) first;
 2. installs each key as `restrict,from="<firstmate-vm/ip>"`, so it works from firstmate alone, with no
    terminal and no forwarding. The key in `k8s-main-storage-firstmate-ssh` also carries a `command=`: it is
    for a `storage-check` account on `k8s-main` that the command makes, and runs one installed
@@ -110,10 +112,50 @@ To replace a key on purpose, delete its item and rerun: this gives firstmate a n
 cannot sign in to that machine until a run has installed the new one, so do it only when the rerun can reach
 the machine. To take a machine away, follow the revocation steps below, not this one.
 
+### After a machine's host key changes
+
+A rebuild gives a machine a new SSH host key. Deploys and the reviewed jobs then refuse the machine until
+its new key is saved. [`machines.json`](../../packages/ssh-public-keys/machines.json) says where each
+machine's key is kept. Andrew saves the new one, in Terminal on the MacBook Pro:
+
+```sh
+scripts/bin/save-host-key <machine>
+```
+
+It prints the old and the new fingerprint, and changes nothing when the saved key is already right. Deploys and
+the reviewed jobs both take the new key from then on. How it learns the new key depends on the machine:
+
+| Machine                                                               | Where the new key is read                                                                                               |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `k8s-main`, `windows-dev`, `firstmate-vm`, `tailscale`, `pihole`      | Through the Proxmox node that holds the guest. `provision` runs the command itself, for `windows-dev` `finish-install`. |
+| `pihole2`                                                             | From the container's files on the NAS. `provision` runs the command itself.                                             |
+| `pve-next`, `pve-node-2`, `pbs`, `truenas`, `gaming-pc`, `ops-runner` | From the machine's address. The command asks for a `yes` once both keys are compared on its own screen.                 |
+
+The CI cluster and Windows CI record their key in their own `provision`, and the Mac mini keeps its own record
+([apps/mac-mini](../../apps/mac-mini/README.md)).
+
+The host that the command asks for a guest's or Pi-hole 2's key has to present its own saved key first. The
+command never takes that one from this computer's `known_hosts`: it stops and says which key to save first.
+`provision` adds `--through <host>` with the host it checked and changed, and then no other host is asked,
+because another node can hold another guest under the same number. Without it the command looks on `pve-next` and
+`pve-node-2`, so add it yourself when you know which node holds the guest.
+
+The key is saved in the machine's own item, such as `pbs/ssh-host-key`. Some machines also have an older copy in
+the SSH Key item of firstmate's login key, such as `pbs-firstmate-ssh/host-key`, which 1Password's CLI cannot
+edit. Deploys and jobs read that copy only while the machine's own field is missing or empty, so it can stay as it
+is, and a rebuild never asks for a new login key. A field that holds something other than one whole host key is
+refused, never passed over for the older copy, and `save-host-key` writes the machine's key over it.
+
+A deploy that works on several machines at once waits up to 60 seconds for each of them to show its key, and changes
+none of them until all have. A command that changes something before it signs in, such as `provision` of a guest
+through its Proxmox host, waits for that host the same way. A deploy of one machine that gives no answer goes on,
+because its own play may wait for a restart; ssh still accepts only the saved key there. What a deploy cannot do is
+take back work it finished before a machine lost its connection halfway.
+
 Each machine has a read job, `<machine>:ssh-check`, that signs in with its key, only to the saved host
-key, and runs `hostname`: `pve-next`, `pve-node-2`, `k8s-ci`, `windows-ci`, `windows-dev`, `mac-mini`,
-`k8s-main`, `tailscale`, `truenas`, `pihole2`, `gaming-pc` and `pbs`. The storage check's key has none: it
-runs no `hostname`.
+key, runs `hostname` and prints the fingerprint of that host key, which is no secret: `pve-next`,
+`pve-node-2`, `k8s-ci`, `windows-ci`, `windows-dev`, `mac-mini`, `k8s-main`, `tailscale`, `truenas`,
+`pihole2`, `gaming-pc` and `pbs`. The storage check's key has none: it runs no `hostname`.
 
 ## Which machines have a firstmate key, and replacing them
 
@@ -184,6 +226,9 @@ writes temporary files on a host it runs a task on. The play's own `ssh` from `p
 sign-in from firstmate to `pve-node-2`, since `pve-next` has no key of the job's. So
 `nx run resource-k8s:move-node/plan` as it is stays off the list. The rehearsal therefore does not show that `pve-next`
 can sign in to `pve-node-2`. Every mode of the play signs in that way before its first change, and stops when it cannot.
+The rehearsal does not show the connections that `qm migrate` makes either. Only the move and the offline copy make
+those. They hold them to the saved host key, and the offline copy tries the first ones before it stops the VM. It cannot
+try the one that carries the disk, so a wrong machine there is refused with the VM already stopped.
 
 `pve-node-2` is the title of a 1Password item. The node has another name in Proxmox, the `hostname` field of that item.
 Proxmox lists the node's guests under that name only. The jobs on the Proxmox nodes ask each node for its own name
@@ -556,7 +601,7 @@ is held and the filter loaded, and `qm listsnapshot 30400` on the node, in your 
 there are.
 
 - `deploy`, `probe` and `verify` hold the node's key and the guest's key, and check both machines' saved
-  host keys. `probe` also holds the key of `k8s-main`'s `storage-check` account, and checks its host key. That
+  host keys. `probe` also holds the key of `k8s-main`'s `storage-check` account, and checks that machine's host key. That
   key runs the [storage check](../../resources/windows-ci/README.md#network) and no other command, and gives no
   root or cluster access. The other jobs hold the node's key alone, and `router-mac` holds `k8s-ci`'s.
 - `deploy-reset` alone is given the GitHub App's private key. The launcher refuses any other entry that
@@ -574,23 +619,23 @@ there are.
 A job is one entry of [`home-ops-jobs.json`](home-ops-jobs.json), added in the change that adds its
 code, and reviewed like code: what it names is what it can read.
 
-| Key                | Meaning                                                                                                                                                                                                        |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `changes`          | Required. Whether the job changes anything                                                                                                                                                                     |
-| `firstmate`        | Whether it may run on firstmate. Never for the classes above. Needs a row in `FIRSTMATE_ROUTES`                                                                                                                |
-| `timeoutSeconds`   | Required. At most 1800, apart from the two jobs in the launcher's `LONGER_SECONDS`                                                                                                                             |
-| `target`/`command` | One of them: an Nx target, or a command run from the repository root                                                                                                                                           |
-| `reads`            | `op://` references the job may `op read`                                                                                                                                                                       |
-| `inputReads`       | By `--input` value, more references that only a run with that input reads and needs                                                                                                                            |
-| `publicKeys`       | References among those that must hold one public key line, checked before the job starts                                                                                                                       |
-| `sshKeys`          | `op://.../private key?ssh-format=openssh` references loaded into the job's agent                                                                                                                               |
-| `env`              | Environment variables. `{field:op://...}`, `{file:name}`, `{agent}` and `{state:name}` are filled in. A state file outlasts the run                                                                            |
-| `tools`            | Programs from the table above, which the job finds on its `PATH`                                                                                                                                               |
-| `files`            | Files made for the job: `publicKey`, `fingerprint`, or `host` and `hostKey` (known_hosts, or a list of them for more machines). `private` for a field only its owner reads. `sha256` for one the run is handed |
-| `notes`            | Whether the receipt takes the lines the job writes to the file named by `HOME_OPS_NOTES`                                                                                                                       |
-| `args`             | Arguments. `{file:name}`, `{agent}` and `{input}` are filled in, never a field                                                                                                                                 |
-| `input`            | One checked, non-secret value: `pattern`, and `env` or `option` for where it goes                                                                                                                              |
-| `output`           | Allow `--output`. Only with `changes` false                                                                                                                                                                    |
+| Key                | Meaning                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `changes`          | Required. Whether the job changes anything                                                                                                                                                                                                                                                                                                                                    |
+| `firstmate`        | Whether it may run on firstmate. Never for the classes above. Needs a row in `FIRSTMATE_ROUTES`                                                                                                                                                                                                                                                                               |
+| `timeoutSeconds`   | Required. At most 1800, apart from the two jobs in the launcher's `LONGER_SECONDS`                                                                                                                                                                                                                                                                                            |
+| `target`/`command` | One of them: an Nx target, or a command run from the repository root                                                                                                                                                                                                                                                                                                          |
+| `reads`            | `op://` references the job may `op read`                                                                                                                                                                                                                                                                                                                                      |
+| `inputReads`       | By `--input` value, more references that only a run with that input reads and needs                                                                                                                                                                                                                                                                                           |
+| `publicKeys`       | References among those that must hold one public key line, checked before the job starts. The key fields of `files` are checked without it                                                                                                                                                                                                                                    |
+| `sshKeys`          | `op://.../private key?ssh-format=openssh` references loaded into the job's agent                                                                                                                                                                                                                                                                                              |
+| `env`              | Environment variables. `{field:op://...}`, `{file:name}`, `{agent}` and `{state:name}` are filled in. A state file outlasts the run                                                                                                                                                                                                                                           |
+| `tools`            | Programs from the table above, which the job finds on its `PATH`                                                                                                                                                                                                                                                                                                              |
+| `files`            | Files made for the job: `publicKey`, `fingerprint`, or `host` and `hostKey` (known_hosts, or a list of them for more machines), with the `olderHostKey` that [`machines.json`](../../packages/ssh-public-keys/machines.json) gives the machine, read only while `hostKey` is missing or empty. `private` for a field only its owner reads. `sha256` for one the run is handed |
+| `notes`            | Whether the receipt takes the lines the job writes to the file named by `HOME_OPS_NOTES`                                                                                                                                                                                                                                                                                      |
+| `args`             | Arguments. `{file:name}`, `{agent}` and `{input}` are filled in, never a field                                                                                                                                                                                                                                                                                                |
+| `input`            | One checked, non-secret value: `pattern`, and `env` or `option` for where it goes                                                                                                                                                                                                                                                                                             |
+| `output`           | Allow `--output`. Only with `changes` false                                                                                                                                                                                                                                                                                                                                   |
 
 References name items by title; the launcher turns them into IDs.
 
@@ -600,8 +645,9 @@ settings above.
 
 A job that logs in to the Mac mini, windows-dev, a Proxmox node or the Windows CI guest sets `HOME_OPS_KNOWN_HOSTS` to its `host` and `hostKey` file
 and `HOME_OPS_IDENTITY` to its `publicKey` file. With both set, those targets check the machine's host key in that
-file alone, offer that key alone, and never learn a host key or repair SSH. With neither, they use the account's own
-files as before. A guest connection (`ansible_shell_type` `powershell`) takes `HOME_OPS_GUEST_IDENTITY`
+file alone, offer that key alone, and never learn a host key or repair SSH. With neither, they offer the
+account's own keys. A deploy then takes the host key saved in 1Password, or for the Mac mini and the Windows CI
+guest the one in the account's own file. A guest connection (`ansible_shell_type` `powershell`) takes `HOME_OPS_GUEST_IDENTITY`
 instead.
 
 ## Tests

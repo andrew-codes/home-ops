@@ -1,6 +1,10 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import { joinSshPublicKeys, parseSshPublicKeyFields } from "@ha/ssh-public-keys"
+import {
+  joinSshPublicKeys,
+  parseSshPublicKeyFields,
+  savedHost,
+} from "@ha/ssh-public-keys"
 import path from "path"
 import { requireConfig } from "./config"
 import { nodeHostname, vmIdFromIp, vmTemplateId } from "./node"
@@ -93,8 +97,15 @@ const vmSettings = async (
   options: { installKeys?: boolean } = {},
 ) => {
   const settings = await terraformSettings(configurationApi, options)
-  const vmNodeHost = await requireConfig(configurationApi, "pve-node-2/host")
-  return { ...settings, vmNodeHost }
+  return {
+    ...settings,
+    pveNextHost: await savedHost(
+      configurationApi,
+      "pve-next",
+      settings.pveNextHost,
+    ),
+    vmNodeHost: await savedHost(configurationApi, "pve-node-2"),
+  }
 }
 
 /** The ID Terraform's state holds for the VM. */

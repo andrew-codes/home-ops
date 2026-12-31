@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { env } from "node:process"
 
 jest.mock("node:child_process", () => ({
@@ -174,4 +176,27 @@ describe("windows-dev's crew signing key", () => {
       "op://home-ops/windows-dev/crew-signing-key",
     )
   })
+})
+
+// An unknown name is refused before 1Password is asked, and a deploy then ends at its first line.
+describe("the machines a deploy signs in to", () => {
+  const machines: Record<
+    string,
+    { address: string; hostKey: string; jobHostKey?: string }
+  > = JSON.parse(
+    readFileSync(
+      join(__dirname, "../../../ssh-public-keys/machines.json"),
+      "utf8",
+    ),
+  )
+
+  test.each(Object.entries(machines))(
+    "%s has an address and a host key this configuration can read",
+    async (_machine, places) => {
+      const { onePasswordConfiguration } = await import("..")
+      expect(onePasswordConfiguration.getNames()).toEqual(
+        expect.arrayContaining(Object.values(places)),
+      )
+    },
+  )
 })

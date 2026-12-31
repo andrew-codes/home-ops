@@ -2,6 +2,7 @@
 // credential with a key that Backblaze refuses, that a cloud sync cannot use or
 // that could not be checked, and says which.
 import { needsAnsible } from "@ha/ansible/testing/needs-ansible"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -128,6 +129,7 @@ esac
     global.fetch = answers
     const values: Record<string, string> = {
       "truenas/ip": "192.0.2.5",
+      "truenas/ssh-host-key": standInHostKey("truenas"),
       "truenas/username": "admin",
       "truenas/health-dir": "/mnt/tank/health",
       "k8s/ip": "192.0.2.10",
@@ -214,7 +216,7 @@ esac
 
   // Source: the NAS deploy of the storage guard is approved for that tag alone,
   // so it may reach nothing else.
-  it("reads only the NAS address, user and script directory, and asks Backblaze nothing, for the storage guard alone", async () => {
+  it("reads only the NAS address, user, host key and script directory, and asks Backblaze nothing, for the storage guard alone", async () => {
     const answers = jest.fn(backblaze(stored["truenas/b2-key"], syncBucket))
     const read: string[] = []
 
@@ -223,6 +225,7 @@ esac
     expect(read).toEqual([
       "truenas/ip",
       "truenas/username",
+      "truenas/ssh-host-key",
       "truenas/health-dir",
     ])
     expect(answers).not.toHaveBeenCalled()
@@ -245,5 +248,17 @@ esac
     expect(
       fs.readFileSync(path.join(dir, "calls.log"), "utf8").trim().split("\n"),
     ).toEqual(["system.version"])
+  }, 60_000)
+
+  it("sends the NAS nothing for the storage guard alone when no host key of it is saved", async () => {
+    await expect(
+      deploy(
+        backblaze(stored["truenas/b2-key"], syncBucket),
+        { "truenas/ssh-host-key": "", "truenas-firstmate-ssh/host-key": "" },
+        "storage-guard",
+      ),
+    ).rejects.toThrow("No SSH host key is saved for truenas")
+
+    expect(fs.existsSync(path.join(dir, "ssh.log"))).toBe(false)
   }, 60_000)
 })

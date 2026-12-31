@@ -19,11 +19,10 @@ const run = async (
   const node = await resolveNode(configurationApi, process.env)
   logger.info(`Deploying ${node.item} metrics configuration`)
 
-  const pveNextHost = node.host
   const observabilityHost = await configurationApi.get("k8s/ip")
 
   const playbook = path.join(__dirname, "..", "src", "deploy", "metrics.yml")
-  await runPlaybook(playbook, [pveNextHost], {
+  await runPlaybook(playbook, [node.host], {
     ...node.vars,
     observability_host: observabilityHost,
   })

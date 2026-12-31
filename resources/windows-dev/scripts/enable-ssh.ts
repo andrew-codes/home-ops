@@ -3,7 +3,12 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import path from "path"
-import { ansibleKeyList, parseSshPublicKeys } from "@ha/ssh-public-keys"
+import {
+  ansibleKeyList,
+  parseSshPublicKeys,
+  savedHost,
+  saveRebuiltHostKey,
+} from "@ha/ssh-public-keys"
 import { requireConfig } from "./config"
 import { nodeName, vmId } from "./vm"
 
@@ -13,11 +18,13 @@ import { nodeName, vmId } from "./vm"
  * uses the QEMU guest agent to run the SSH setup script in the guest, with the public
  * keys of `windows-dev/public` (one per line) as the authorized keys. No password is involved.
  * `deploy` runs the same step (`ensureSshServer`) itself when SSH does not work.
+ * A new SSH server makes its own host key, so the key is saved at the end, read through the
+ * guest agent as well.
  */
 const ensureSshServer = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  const pveHost = await requireConfig(configurationApi, "pve-next/host")
+  const pveHost = await savedHost(configurationApi, nodeName)
   const sshKeys = parseSshPublicKeys(
     "windows-dev/public",
     await requireConfig(configurationApi, "windows-dev/public"),
@@ -35,6 +42,7 @@ const ensureSshServer = async (
     undefined,
     { authorized_ssh_keys: ansibleKeyList(sshKeys) },
   )
+  await saveRebuiltHostKey("windows-dev", pveHost)
 }
 
 const run = async (

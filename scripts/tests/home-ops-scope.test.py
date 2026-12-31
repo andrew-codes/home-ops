@@ -1,3 +1,4 @@
+import base64
 import importlib.machinery
 import importlib.util
 import itertools
@@ -6,6 +7,7 @@ import os
 import random
 import stat
 import string
+import struct
 import subprocess
 import sys
 import tempfile
@@ -25,6 +27,12 @@ loader = importlib.machinery.SourceFileLoader(
 spec = importlib.util.spec_from_loader(loader.name, loader)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+
+
+def made_key(byte):
+    """A public key line that OpenSSH reads, without a private key."""
+    blob = b"".join(struct.pack(">I", len(part)) + part for part in (b"ssh-ed25519", bytes([byte]) * 32))
+    return "ssh-ed25519 " + base64.b64encode(blob).decode()
 
 
 class ScopeTest(unittest.TestCase):
@@ -158,6 +166,63 @@ class ScopeTest(unittest.TestCase):
                 [held] = module.read_values(job, None, op).values()
                 if not field.endswith(("username", "ip", "host", "hostname")):
                     self.assertEqual(module.redact(("x%sy" % held).encode(), [held]), b"x[redacted]y")
+
+    # HOO-1363: "The rebuild saves it, and the next deploy goes on". Rule: a job pins the key in the machine's own item
+    # whenever that field holds one, and the older copy only when it is absent or empty; anything else stops the run.
+    # Bounded over every pinned machine of the real list and every state of its two fields.
+    def test_requested_a_job_pins_the_key_a_deploy_would(self):
+        jobs = json.loads((ROOT / "scripts/bin/home-ops-jobs.json").read_text())
+        pinned = {json.dumps(part): part for job in jobs.values() for part in module.file_parts(job)
+                  if "olderHostKey" in part}
+        self.assertTrue(pinned)
+        new, old = (made_key(byte) for byte in (1, 2))
+        absent, malformed = ("", "no field", "no item"), ("\n".join((new, old)), new[:40], "no key")
+        states = (*absent, "fails", *malformed)
+        for spec in pinned.values():
+            # Alone, and as one machine of a file for several.
+            for file, own, older in itertools.product((spec, [spec]), (new, new + " pve", *states), (old, *states)):
+                fields = {spec["host"]: "192.0.2.7", spec["hostKey"]: own, spec["olderHostKey"]: older}
+                titles = {}
+                for name in fields:
+                    title = name.split("/")[3]
+                    titles[title] = titles.get(title, False) or fields[name] != "no item"
+
+                def op(*words, stage="VAULT_SCOPE"):
+                    if words[0] == "vault":
+                        return json.dumps([{"name": name, "id": name} for name in ("home-ops", "agents")]).encode()
+                    if words[0] == "item":
+                        return json.dumps([{"title": title, "id": title} for title, held in titles.items() if held]
+                                          ).encode()
+                    value = fields[words[-1]]
+                    if value in ("no field", "no item", "fails"):
+                        raise module.Stop(stage, absent=value != "fails")
+                    return value.encode()
+
+                expected = own if own not in states else older if own in absent and older == old else None
+                with self.subTest(host_key=spec["hostKey"], own=own, older=older):
+                    try:
+                        held = module.read_values({"files": {"known_hosts": file}}, None, op)[spec["hostKey"]]
+                    except module.Stop as stop:
+                        held = None
+                        # The receipt names the field that save-host-key fills, unless the older one is the fault.
+                        named = "olderHostKey" if own in absent and older not in absent else "hostKey"
+                        self.assertEqual("op://home-ops/" + stop.field, spec[named])
+                        self.assertEqual(stop.stage == "FIELD_FORMAT", (own if named == "hostKey" else older) in malformed)
+                    self.assertEqual(held, expected)
+
+    # A job that names another copy of a machine's key goes on refusing the machine after a rebuild has saved the new one.
+    def test_requested_a_job_reads_the_two_fields_a_deploy_reads(self):
+        jobs = json.loads((ROOT / "scripts/bin/home-ops-jobs.json").read_text())
+        places = {"op://home-ops/" + place["address"]: {name: "op://home-ops/" + field for name, field in place.items()}
+                  for place in json.loads((ROOT / "packages/ssh-public-keys/machines.json").read_text()).values()}
+        found = [(job, part) for job, entry in jobs.items() for part in module.file_parts(entry)
+                 if "hostKey" in part and part.get("host") in places]
+        self.assertTrue(found)
+        for job, part in found:
+            with self.subTest(job=job, host=part["host"]):
+                place = places[part["host"]]
+                self.assertEqual({name: part.get(name) for name in ("hostKey", "olderHostKey")},
+                                 {name: place.get(name) for name in ("hostKey", "olderHostKey")})
 
     # HOO-1105: each entry names "vault fields ... it may load": the job's op reads those and nothing else.
     def test_requested_job_op_answers_only_its_fields(self):

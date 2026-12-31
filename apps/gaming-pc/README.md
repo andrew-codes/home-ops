@@ -110,6 +110,14 @@ icacls $adminKeys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F'
 Then set a static IP, or note the machine's current one - it goes into the
 Ansible inventory via the `gaming-pc/ip` entry in 1Password.
 
+Save the machine's SSH host key next. The command shows it and asks you to compare it on the gaming
+PC's own screen. Both `pre-deploy` and the deploy sign in only to the machine that holds
+[the saved key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes):
+
+```bash
+scripts/bin/save-host-key gaming-pc
+```
+
 `gaming-pc/username` and `gaming-pc/user` must both refer to the local admin
 account created in [First-time setup](#first-time-setup-create-the-local-admin-account)
 above - see there for why a mismatch stops the run before anything is changed.

@@ -31,7 +31,6 @@ const run = async (
   }
   logger.info(`Deploying ${node.item} host configuration`)
 
-  const pveNextHost = node.host
   const rootPassword = await node.rootPassword()
   const operatorKeys = await configurationApi.get("proxmox-ssh-key/public")
   const truenasHost = await configurationApi.get("truenas/ip")
@@ -64,12 +63,12 @@ const run = async (
   const deployPath = path.join(__dirname, "..", "src", "deploy")
   await withOperatorIdentity(
     operatorKeys,
-    pveNextHost,
+    node.host,
     rootPassword,
     (login, sshPublicKeys) =>
       runPlaybook(
         path.join(deployPath, "index.yml"),
-        [pveNextHost],
+        [node.host],
         {
           // The operator key once one logs in, the password only before: the first run has
           // only the password, and once the playbook has run, root accepts keys only.

@@ -1,6 +1,7 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import { parseHostKey, withPinnedPasswordLogin } from "@ha/ssh-public-keys"
+import { savedHost, withPinnedPasswordLogin } from "@ha/ssh-public-keys"
+import type { MachineHost } from "@ha/ssh-public-keys"
 
 const reader =
   (configurationApi: ConfigurationApi<Configuration>) =>
@@ -16,28 +17,19 @@ const reader =
 const withPbsLogin = async (
   configurationApi: ConfigurationApi<Configuration>,
   play: (login: {
-    ip: string
+    host: MachineHost
     vars: Record<string, string>
     secretVars: { ansible_password: string }
   }) => Promise<void>,
 ): Promise<void> => {
   const read = reader(configurationApi)
-  const savedKey = await read("pbs/ssh-host-key")
-  let hostKey: string
-  try {
-    hostKey = parseHostKey(savedKey)
-  } catch {
-    throw new Error(
-      "The pbs/ssh-host-key field in 1Password is empty or not one public key line (ssh-ed25519 AAAA...). Read the key at the PBS VM's console and save it first, see the README.",
-    )
-  }
-  const ip = await read("pbs/ip")
+  const host = await savedHost(configurationApi, "pbs")
   const username = await read("pbs/username")
   const password = await configurationApi.get("pbs/password")
 
-  await withPinnedPasswordLogin(`${username}@${ip}`, hostKey, (sshVars) =>
+  await withPinnedPasswordLogin(username, host, (sshVars) =>
     play({
-      ip,
+      host,
       vars: { ...sshVars, ansible_user: username },
       secretVars: { ansible_password: password },
     }),

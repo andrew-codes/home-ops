@@ -20,10 +20,10 @@ const run = async (
 ): Promise<void> => {
   const check = checkOnly(process.env.PBS_CHECK)
 
-  await withPbsLogin(configurationApi, ({ ip, vars, secretVars }) =>
+  await withPbsLogin(configurationApi, ({ host, vars, secretVars }) =>
     runPlaybook(
       path.join(__dirname, "offsite-prune.yml"),
-      [ip],
+      [host],
       { ...vars, pbs_offsite_prune_check: check },
       undefined,
       secretVars,

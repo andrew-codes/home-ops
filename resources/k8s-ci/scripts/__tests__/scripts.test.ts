@@ -1,6 +1,7 @@
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import * as terraform from "@ha/terraform"
 import fs from "fs"
 import path from "path"
@@ -37,6 +38,7 @@ jest.mock("../paths", () => {
 const values: Record<string, string> = {
   "pve-node-2/hostname": "node-b",
   "pve-node-2/host": "192.0.2.12",
+  "pve-node-2/ssh-host-key": standInHostKey("pve-node-2"),
   "pve-next/host": "192.0.2.11",
   "pve-next/password": "not-a-real-password",
   // Disposable keys made with ssh-keygen; the private halves were discarded.
@@ -44,6 +46,13 @@ const values: Record<string, string> = {
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto operator",
   "dev/ssh-key/public":
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMivw5ECHV4P1/8tysEjB1NJjVfPVXejSH9opyckEplJ dev",
+}
+
+// What the plays on the second node are given: the node with its saved host key.
+const node = {
+  machine: "pve-node-2",
+  address: "192.0.2.12",
+  hostKey: standInHostKey("pve-node-2"),
 }
 
 const configurationApi = (overrides: Record<string, string> = {}) =>
@@ -83,7 +92,7 @@ beforeEach(() => {
   steps = []
   jest.mocked(terraform.statePull).mockResolvedValue(state())
   jest.mocked(runPlaybook).mockImplementation(async (playbook, hosts) => {
-    steps.push(`${path.basename(playbook)} on ${hosts.join()}`)
+    steps.push(`${path.basename(playbook)} on ${JSON.stringify(hosts)}`)
   })
   jest.mocked(terraform.plan).mockImplementation(async () => {
     steps.push("plan")
@@ -102,10 +111,10 @@ describe("provision", () => {
     await run()
 
     expect(steps).toEqual([
-      "pve-prepare.yml on 192.0.2.12",
+      `pve-prepare.yml on ${JSON.stringify([node])}`,
       "plan",
       "apply",
-      "provision.yml on 192.0.2.12",
+      `provision.yml on ${JSON.stringify([node])}`,
     ])
   })
 

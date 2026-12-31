@@ -1,0 +1,200 @@
+#!/usr/bin/python3 -I
+"""Save the SSH host key of a machine that was rebuilt, so that deploys sign in to it again.
+
+Andrew runs this in Terminal on his MacBook Pro, with his own 1Password session:
+
+    scripts/bin/save-host-key <machine>
+
+Every deploy signs in only to a machine that presents the host key saved for it, and a rebuild makes a new one.
+packages/ssh-public-keys/machines.json names the machines and where each key is kept.
+
+A Proxmox guest's key is read through the node that holds it, and Pi-hole 2's from its container's files on TrueNAS.
+Both are signed in to under the keys the vault holds for them, never under one this computer has learned, so whatever
+answers at the guest's address decides nothing, and the key is saved without a question. The targets that make or
+rebuild such a machine run this at their end, with `--through` naming the host they checked and changed: no other host
+is asked. Nothing else vouches for the other machines, so this shows the key at their address, to compare on the
+machine's own screen.
+
+The Mac mini, the CI cluster and Windows CI are not here: their own deploys keep their host keys.
+
+Runs under macOS's own Python 3.9.
+"""
+import argparse
+import base64
+import functools
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+# Beside a program without a .py ending, Python would leave its cache in the repository.
+sys.dont_write_bytecode = True
+loader = importlib.machinery.SourceFileLoader('set_up_firstmate_keys', str(HERE / 'set-up-firstmate-keys'))
+set_up = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+loader.exec_module(set_up)
+Failed, Skip, key_data = set_up.Failed, set_up.Skip, set_up.key_data
+
+PAUSE = 10
+# Pi-hole 1 has no key of firstmate's own to set up, so the set-up command does not know it.
+PIHOLE = {'name': 'pihole', 'label': 'Pi-hole 1', 'route': 'pct', 'system': 'unix', 'accounts': ['root'],
+          'vmid': 'from-address', 'address': '{pihole/ip}'}
+KNOWN = {entry['name']: entry for entry in (*set_up.MACHINES, set_up.FIRSTMATE, PIHOLE)}
+# Every Proxmox host that a provision makes guests on.
+NODES = ('pve-next', 'pve-node-2')
+OWN_KEY_FILE = {'windows': r'%ProgramData%\ssh\ssh_host_ed25519_key.pub'}
+
+
+def fingerprint(key):
+    digest = hashlib.sha256(base64.b64decode(key.split()[1])).digest()
+    return 'SHA256:' + base64.b64encode(digest).decode().rstrip('=')
+
+
+def vouched_for(name):
+    """Whether another host, checked itself, can say which key the machine holds."""
+    entry = KNOWN.get(name, {})
+    return entry.get('route') in ('qm', 'pct') or 'container' in entry
+
+
+def read_from_holder(setup, name, wait, holder=None):
+    """The machine's key as (key, where it was read), waiting up to `wait` seconds for one that still starts.
+
+    `holder` is the one host to ask. Another node can hold another guest under the same number.
+    """
+    machine = set_up.Machine(KNOWN[name], setup)
+    if holder and holder not in (['truenas'] if 'container' in machine.entry else NODES):
+        raise Failed(f'{holder} cannot say which key {name} holds')
+    if 'container' in machine.entry:
+        read = functools.partial(setup.container_host_key, machine, machine.targets[0])
+        where = "read from its container's files on TrueNAS"
+    else:
+        # A node that refuses this computer or presents another key stays that way however long this waits.
+        machine.nodes = (holder,) if holder else machine.nodes
+        refused = []
+        for node in machine.nodes:
+            try:
+                setup.node_route(node)
+            except (Skip, Failed) as error:
+                refused.append(f'{node}: {error}')
+        if len(refused) == len(machine.nodes):
+            raise Failed('no Proxmox node could be asked for it (' + '; '.join(refused) + ')')
+        read, where = machine.read_host_key, 'read through the Proxmox node that holds it'
+    deadline = time.monotonic() + wait
+    said = False
+    while True:
+        try:
+            return read(), where
+        except (Skip, Failed) as error:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise Failed(str(error)) from None
+            if not said:
+                print(f'Waiting up to {wait} seconds for {name}: {error}', flush=True)
+                said = True
+            time.sleep(min(PAUSE, left))
+
+
+def presented(ssh, address):
+    """The key that whatever answers at the address presents. Nothing is offered to it and nothing is trusted."""
+    seen = ssh.temporary('')
+    # The answer is written to an empty file of this run alone, which no sign-in reads.
+    options = ssh.base(seen)
+    options[options.index('StrictHostKeyChecking=yes')] = 'StrictHostKeyChecking=accept-new'
+    done = set_up.run(options + ['-F', ssh.routed(address), '-o', 'BatchMode=yes', '-o', 'IdentityAgent=none',
+                                 '-o', 'PreferredAuthentications=none', '-o', 'PubkeyAuthentication=no',
+                                 '-o', 'PasswordAuthentication=no', '-o', 'KbdInteractiveAuthentication=no',
+                                 address, 'exit'])
+    key = key_data(seen.read_text())
+    if not key:
+        raise Failed(f'{address} gave no ed25519 host key: {set_up.last_words(done.stderr)}')
+    return key
+
+
+def compared_by_person(name, address, key, saved):
+    """Whether the person says the machine's own screen shows this key."""
+    file = OWN_KEY_FILE.get(KNOWN.get(name, {}).get('system'), '/etc/ssh/ssh_host_ed25519_key.pub')
+    print(f'''Saved for {name} now:  {fingerprint(saved) if saved else 'no key'}
+{address} presents:  {fingerprint(key)}
+
+Another machine could be answering at that address, so compare the second one with what {name} itself says.
+At its own screen or console, not over SSH, run{' in Command Prompt' if '%' in file else ''}:
+
+    ssh-keygen -lf {file}
+''', flush=True)
+    try:
+        return input('Type yes if the two are the same: ').strip().lower() == 'yes'
+    except EOFError:
+        raise Failed('there is no terminal to answer at') from None
+
+
+def save(vault, name, key):
+    title, _, field = name.rpartition('/')
+    title = title.replace('/', '-')
+    if vault.find(title):
+        vault.set_text(title, field, key)
+    else:
+        vault.create_note(title, [(field, 'STRING', key)])
+    if set_up.saved_key(vault.get(name) or '') != key:
+        raise Failed(f'1Password took the key and does not give it back from {name}; look at the item {title}')
+
+
+def update(setup, name, wait, holder=None):
+    vault, place = setup.vault, set_up.PLACES[name]
+    try:
+        saved = setup.deployed_host_key(name)
+    except set_up.NoKey as error:
+        # No key at all as far as this machine goes, so the new one is read or compared like a first one.
+        print(f'{name}: {error}', flush=True)
+        saved = None
+    if vouched_for(name):
+        key, where = read_from_holder(setup, name, wait, holder)
+    elif holder:
+        raise Failed(f'{holder} cannot say which key {name} holds')
+    else:
+        address = vault.get(place['address'])
+        if not address:
+            raise Failed(f'the vault has no {place["address"]}')
+        key, where = presented(setup.ssh, set_up.one_address(address)), 'compared on its own screen'
+        if key != saved and not compared_by_person(name, address, key, saved):
+            raise Failed('the keys were not confirmed to be the same')
+    if key == saved:
+        print(f'{name}: its host key, {fingerprint(key)}, is what the vault already holds.')
+    else:
+        save(vault, place['hostKey'], key)
+        print(f'{name}: its host key, {where}, is saved as {place["hostKey"]}.\n'
+              f'  before: {fingerprint(saved) if saved else "no key"}\n'
+              f'  now:    {fingerprint(key)}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('machine', choices=sorted(set_up.PLACES))
+    parser.add_argument('--wait', type=int, default=0, metavar='SECONDS',
+                        help='how long to wait for a guest that is still starting')
+    parser.add_argument('--through', choices=sorted(set_up.PLACES), metavar='HOST',
+                        help='the one Proxmox host or NAS to read the key through')
+    args = parser.parse_args()
+    set_up.use_own_session()
+    program, missing = set_up.programs('ssh', 'ssh-keygen', 'ssh-add')
+    if missing:
+        print(f'This computer lacks {", ".join(missing)}. Nothing was changed.')
+        return 1
+    with tempfile.TemporaryDirectory(prefix='save-host-key-', dir='/tmp') as folder:
+        vault = set_up.Vault(program)
+        try:
+            setup = set_up.Setup(vault, set_up.Ssh(folder, vault), saved_only=True)
+            update(setup, args.machine, args.wait, args.through)
+        except (Failed, Skip, OSError, ValueError) as error:
+            print(f'NOT SAVED  {args.machine}: {error}', file=sys.stderr)
+            return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

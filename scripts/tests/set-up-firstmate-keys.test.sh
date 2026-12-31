@@ -8,4 +8,4 @@ TESTS_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 image=home-ops-firstmate-keys-test:bookworm
 docker build -q -t "$image" --label home-ops.test-run=kept - <"$TESTS_DIR/firstmate-keys/Dockerfile" >/dev/null
-python3 "$TESTS_DIR/firstmate-keys/journey.py" "$image" "$(cd "$TESTS_DIR/../.." && pwd)"
+python3 "$TESTS_DIR/firstmate-keys/journey.py" "$image" "$(cd "$TESTS_DIR/../.." && pwd)" set-up-firstmate-keys

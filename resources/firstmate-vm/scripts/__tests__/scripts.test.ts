@@ -2,6 +2,8 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { saveRebuiltHostKey } from "@ha/ssh-public-keys"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import * as terraform from "@ha/terraform"
 import fs from "fs/promises"
 import fsSync from "fs"
@@ -17,6 +19,10 @@ import kernelLimits from "../kernel-limits"
 import verify from "../verify"
 
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
+jest.mock("@ha/ssh-public-keys", () => ({
+  ...jest.requireActual("@ha/ssh-public-keys"),
+  saveRebuiltHostKey: jest.fn(),
+}))
 jest.mock("@ha/terraform", () => ({
   plan: jest.fn(),
   applyPlan: jest.fn(),
@@ -30,7 +36,7 @@ jest.mock("../ssh-probe", () => ({
 jest.mock("../pve-host", () => ({
   withPveHost: (_api: unknown, use: (host: unknown) => unknown) =>
     use({
-      host: "pve-next.local",
+      host: { machine: "pve-next", address: "pve-next.local" },
       sshVars: { ansible_ssh_common_args: "-o Pinned=yes" },
     }),
 }))
@@ -54,6 +60,13 @@ const KEY =
 const SECOND_KEY =
   "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBOPcCi7TXorFYSCuKiM/NcqDNNszgMqc2Thy4E0vkdYNsW0U5WTpBRWQsm0+o56+0hPS/LJbbQeGvEMRCZEnxh4= Andrew's laptop: second"
 
+const HOST = { machine: "pve-next", address: "pve-next.local" }
+const GUEST = {
+  machine: "firstmate-vm",
+  address: "10.2.0.182",
+  hostKey: standInHostKey("firstmate-vm"),
+}
+
 const unsafe = (...keys: string[]) =>
   keys.map((key) => ({ __ansible_unsafe: key }))
 const keysVars = { admin_ssh_public_keys: unsafe(KEY) }
@@ -62,6 +75,7 @@ const values: Record<string, string> = {
   "pve-next/host": "pve-next.local",
   "pve-next/password": API_PASSWORD,
   "firstmate-vm/ip": "10.2.0.182",
+  "firstmate-vm/ssh-host-key": standInHostKey("firstmate-vm"),
   "firstmate-vm/username": "dev",
   "firstmate-vm/password": PASSWORD,
   "firstmate-vm/public": `${KEY}\n`,
@@ -197,6 +211,11 @@ beforeEach(() => {
   ;(runPlaybook as jest.Mock).mockReset().mockImplementation(async () => {
     calls.push("playbook")
   })
+  ;(saveRebuiltHostKey as jest.Mock)
+    .mockReset()
+    .mockImplementation(async (machine, holder) => {
+      calls.push(`save ${machine} through ${holder.machine}`)
+    })
   ;(canLogin as jest.Mock).mockReset().mockResolvedValue(true)
   ;(waitForPort as jest.Mock).mockReset().mockResolvedValue(undefined)
   ;(terraform.applyPlan as jest.Mock)
@@ -224,10 +243,16 @@ beforeEach(() => {
 
 describe("provision", () => {
   // A refused plan must leave the host as it was, so nothing runs before the plan.
-  it("plans, prepares the host, applies, then waits for the guest", async () => {
+  it("plans, prepares the host, applies, waits for the guest, then saves its host key", async () => {
     await provision(configurationApi().api)
 
-    expect(calls).toEqual(["plan", "playbook", "apply", "playbook"])
+    expect(calls).toEqual([
+      "plan",
+      "playbook",
+      "apply",
+      "playbook",
+      "save firstmate-vm through pve-next",
+    ])
   })
 
   it.each([["delete"], ["replace"]])(
@@ -464,7 +489,7 @@ describe("provision", () => {
     const [playbook, hosts, vars, , secretVars] = (runPlaybook as jest.Mock)
       .mock.calls[0]
     expect(playbook).toMatch(/src\/provision\/pve-prepare\.yml$/)
-    expect(hosts).toEqual(["pve-next.local"])
+    expect(hosts).toEqual([HOST])
     expect(vars).toEqual({
       pve_node: "pve-next",
       vm_id: "30100",
@@ -699,7 +724,7 @@ describe("resize-disk", () => {
     expect(runPlaybook).toHaveBeenCalledTimes(1)
     const [playbook, hosts, vars] = (runPlaybook as jest.Mock).mock.calls[0]
     expect(playbook).toMatch(/src\/provision\/resize-disk\.yml$/)
-    expect(hosts).toEqual(["pve-next.local"])
+    expect(hosts).toEqual([HOST])
     expect(vars).toEqual({
       pve_node: "pve-next",
       vm_id: "30100",
@@ -879,7 +904,7 @@ describe("deploy", () => {
     expect(playbook).toMatch(/src\/deployment\/op\.yml$/)
     expect(vars.ansible_host_key_checking).toBe("true")
     expect(vars.ansible_ssh_common_args).toMatch(
-      /^-o HostName=\S+ .* -o StrictHostKeyChecking=yes -o UserKnownHostsFile=\S+\/known_hosts /,
+      /^-o StrictHostKeyChecking=yes -o UserKnownHostsFile=\S+\/known_hosts .* -o HostName=\S+ -o ProxyJump=none -o ProxyCommand=none /,
     )
     expect(vars.ansible_ssh_common_args).toContain(
       "-o ProxyJump=none -o ProxyCommand=none",
@@ -887,6 +912,7 @@ describe("deploy", () => {
     expect(secrets).toBeUndefined()
     expect(get.mock.calls.flat()).toEqual([
       "firstmate-vm/ip",
+      "firstmate-vm/ssh-host-key",
       "firstmate-vm/username",
       "firstmate-vm/public",
     ])
@@ -1057,7 +1083,7 @@ describe("deploy", () => {
 
     const [playbook, hosts, vars] = (runPlaybook as jest.Mock).mock.calls[0]
     expect(playbook).toMatch(/src\/deployment\/deploy\.yml$/)
-    expect(hosts).toEqual(["10.2.0.182"])
+    expect(hosts).toEqual([GUEST])
     expect(vars).toMatchObject({
       ansible_user: "dev",
       ansible_connection: "ssh",
@@ -1308,7 +1334,7 @@ describe("verify", () => {
     const [playbook, hosts, vars, , secretVars] = (runPlaybook as jest.Mock)
       .mock.calls[0]
     expect(playbook).toMatch(/src\/deployment\/verify\.yml$/)
-    expect(hosts).toEqual(["10.2.0.182"])
+    expect(hosts).toEqual([GUEST])
     expect(secretVars).toEqual(keysVars)
     expect(vars).toMatchObject({ observability_host: "192.0.2.20" })
     expect(get).not.toHaveBeenCalledWith("firstmate-vm/password")
@@ -1341,7 +1367,7 @@ describe("kernel-limits", () => {
     const [playbook, hosts, vars, , secretVars] = (runPlaybook as jest.Mock)
       .mock.calls[0]
     expect(playbook).toMatch(/src\/deployment\/kernel-limits\.yml$/)
-    expect(hosts).toEqual(["10.2.0.182"])
+    expect(hosts).toEqual([GUEST])
     expect(vars).toMatchObject({
       ansible_connection: "ssh",
       admin_username: values["firstmate-vm/username"],
@@ -1350,6 +1376,7 @@ describe("kernel-limits", () => {
     expect(get.mock.calls.map(([name]) => name).sort()).toEqual([
       "firstmate-vm/ip",
       "firstmate-vm/public",
+      "firstmate-vm/ssh-host-key",
       "firstmate-vm/username",
       "k8s/ip",
     ])
@@ -1366,7 +1393,7 @@ describe("infinitary-computers", () => {
     const [playbook, hosts, vars, , secretVars] = (runPlaybook as jest.Mock)
       .mock.calls[0]
     expect(playbook).toMatch(/src\/deployment\/infinitary-computers\.yml$/)
-    expect(hosts).toEqual(["10.2.0.182"])
+    expect(hosts).toEqual([GUEST])
     expect(vars).toMatchObject({
       ansible_connection: "ssh",
       admin_username: values["firstmate-vm/username"],
@@ -1376,6 +1403,7 @@ describe("infinitary-computers", () => {
     expect(get.mock.calls.map(([name]) => name).sort()).toEqual([
       "firstmate-vm/ip",
       "firstmate-vm/public",
+      "firstmate-vm/ssh-host-key",
       "firstmate-vm/username",
       "k8s/ip",
     ])

@@ -1,9 +1,9 @@
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { savedHost } from "@ha/ssh-public-keys"
 import path from "path"
 import { requireConfig } from "./config"
-import { jobHostKeyVars } from "./job-login"
 
 /** The NAS on the storage network (src/deployment/vars/storage-network.yml). */
 const STORAGE_NAS_ADDRESS = "192.168.20.1"
@@ -21,7 +21,7 @@ const STORAGE_NAS_ADDRESS = "192.168.20.1"
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
-  const ip = await requireConfig(configurationApi, "k8s/ip")
+  const node = await savedHost(configurationApi, "k8s-main")
   const truenasIp = await requireConfig(configurationApi, "truenas/ip")
   const onStorage = process.env.TRUENAS_ISCSI_PATH === "storage"
   if (onStorage && process.env.STORAGE_LINKS_CABLED !== "confirmed") {
@@ -39,11 +39,10 @@ const run = async (
       "playbooks",
       "verify-iscsi.yml",
     ),
-    [ip],
+    [node],
     {
       truenasIp,
       ...(onStorage && { truenasIscsiIp: STORAGE_NAS_ADDRESS }),
-      ...jobHostKeyVars(ip),
     },
   )
 }

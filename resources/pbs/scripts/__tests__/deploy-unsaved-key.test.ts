@@ -2,6 +2,7 @@
 // the play (review of 265d850c2, proof-scenario-gaps). The real 1Password adapter reads; only op is stood in.
 import { runPlaybook } from "@ha/ansible"
 import createOnePasswordConfigurationApi from "@ha/configuration-1password"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import { execFile } from "node:child_process"
 import { env } from "node:process"
 import deploy from "../deploy"
@@ -23,7 +24,10 @@ it("stops before the play when andrew-mbp/public-key is not saved yet", async ()
       if (reference === NOT_SAVED) {
         done(new Error(`[ERROR] could not read secret '${reference}'`))
       } else {
-        done(null, { stdout: "saved", stderr: "" })
+        const stdout = reference.endsWith("/ssh-host-key")
+          ? standInHostKey("pbs")
+          : "saved"
+        done(null, { stdout, stderr: "" })
       }
     },
   )

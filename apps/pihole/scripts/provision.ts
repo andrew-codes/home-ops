@@ -1,11 +1,14 @@
-import { checkedHostKeyVars, runPlaybook } from "@ha/ansible"
+import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import {
+  checkHostKeys,
   joinSshPublicKeys,
   parseSshPublicKeys,
   requestSigning,
+  savedHost,
+  saveRebuiltHostKey,
 } from "@ha/ssh-public-keys"
 import * as terraform from "@ha/terraform"
 import path from "path"
@@ -36,16 +39,21 @@ const run = async (
   const ip1 = await configurationApi.get("pihole/ip")
   const ip2 = await configurationApi.get("pihole2/ip")
   const gateway = await configurationApi.get("unifi/ip")
-  const pveHost = await configurationApi.get("pve-next/host")
   const pmPassword = await configurationApi.get("pve-next/password")
 
   const sshKeys = await getSshKeys(configurationApi)
+
+  // Before Terraform, so that a wrong key on either machine stops the run with no container made.
+  const pveNext = await savedHost(configurationApi, "pve-next")
+  const truenas = await savedHost(configurationApi, "truenas")
+  await checkHostKeys([pveNext, truenas])
+
   // Before Terraform, so a request nobody approves leaves no half-made container.
   for (const key of parseSshPublicKeys(
     "proxmox-ssh-key/public",
     await configurationApi.get("proxmox-ssh-key/public"),
   )) {
-    await requestSigning(`root@${pveHost}`, key)
+    await requestSigning(`root@${pveNext.address}`, key)
   }
 
   const vmId = ip1.split(".").slice(1).join("")
@@ -53,7 +61,7 @@ const run = async (
   const vars = {
     ip: `${ip1}/8`,
     gateway,
-    pmApiUrl: `https://${pveHost}:8006/api2/json`,
+    pmApiUrl: `https://${pveNext.address}:8006/api2/json`,
     pmUsername: "root@pam",
     pmPassword,
     sshKey: joinSshPublicKeys(sshKeys),
@@ -77,21 +85,23 @@ const run = async (
     )
   if (changes.join() !== "proxmox_lxc.pihole1[0] create") {
     throw new Error(
-      `pihole:provision only creates a lost Pi-hole 1, and the Terraform plan does not (${changes.join(", ") || "no changes"}), so nothing was changed. If an earlier run made the container and then stopped, run \`pct start ${vmId}\` on pve-next, then \`yarn nx run pihole:provision-pihole2\`.`,
+      `pihole:provision only creates a lost Pi-hole 1, and the Terraform plan does not (${changes.join(", ") || "no changes"}), so nothing was changed. If an earlier run made the container and then stopped, run \`pct start ${vmId}\` on pve-next, then \`scripts/bin/save-host-key pihole --through pve-next\`, then \`yarn nx run pihole:provision-pihole2\`.`,
     )
   }
   await terraform.applyPlan(plan, vars, provisionDir, dataDir)
 
   await runPlaybook(
     path.join(__dirname, "..", "src", "provision", "startContainer.yml"),
-    [pveHost],
+    [pveNext],
     {
-      ...checkedHostKeyVars,
       vmId,
     },
   )
 
-  await provisionOnTrueNAS(configurationApi, ip2, gateway, sshKeys)
+  await saveRebuiltHostKey("pihole", pveNext)
+
+  await provisionOnTrueNAS(configurationApi, truenas, ip2, gateway, sshKeys)
+  await saveRebuiltHostKey("pihole2", truenas)
 
   await deploy(configurationApi)
 }

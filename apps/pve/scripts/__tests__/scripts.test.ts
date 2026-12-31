@@ -1,5 +1,6 @@
 import { runPlaybook } from "@ha/ansible"
 import { withSshPublicKeyIdentities } from "@ha/ssh-public-keys"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 
@@ -37,7 +38,8 @@ const values: Record<string, string> = {
   "pve-node-2/hostname": "node-b\n",
   "pve-node-2/host": "192.0.2.6",
   "pve-node-2/password": "\tnode two root password ",
-  "pve-node-2/ssh-host-key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPNODETWOHOSTKEYVALUE node-b\n",
+  "pve-next/ssh-host-key": `${standInHostKey("pve-next")} root@pve-next\n`,
+  "pve-node-2/ssh-host-key": `${standInHostKey("pve-node-2")} node-b\n`,
   "proxmox-ssh-key/public": `${KEY}\n`,
   "truenas/ip": "192.0.2.20",
   "pve-next-iso/share": "isos",
@@ -50,6 +52,17 @@ const values: Record<string, string> = {
   "nut/monitor-username": "monitor",
   "nut/monitor-password": "monitor-password",
   "k8s/ip": "192.0.2.30",
+}
+
+const pveNext = {
+  machine: "pve-next",
+  address: "192.0.2.5",
+  hostKey: standInHostKey("pve-next"),
+}
+const secondNode = {
+  machine: "pve-node-2",
+  address: "192.0.2.6",
+  hostKey: standInHostKey("pve-node-2"),
 }
 
 const configuration = (
@@ -115,7 +128,7 @@ describe.each(nodeTargets)("%s", (_name, target) => {
   it("configures pve-next at its own address, with no node variables, without PVE_NODE", async () => {
     await target(configuration())
     const [, hosts, vars] = run.mock.calls[0]
-    expect(hosts).toEqual(["192.0.2.5"])
+    expect(hosts).toEqual([pveNext])
     expect(vars).not.toHaveProperty("pve_node_name")
     expect(vars).not.toHaveProperty("pve_node_profile")
   })
@@ -123,14 +136,14 @@ describe.each(nodeTargets)("%s", (_name, target) => {
   it("configures pve-next with PVE_NODE=pve-next as it does without PVE_NODE", async () => {
     process.env.PVE_NODE = "pve-next"
     await target(configuration())
-    expect(hostsPlayed()).toEqual([["192.0.2.5"]])
+    expect(hostsPlayed()).toEqual([[pveNext]])
   })
 
   it("configures the node at the address of its item, and tells the play which machine it expects", async () => {
     process.env.PVE_NODE = "pve-node-2"
     await target(configuration())
     const [, hosts, vars] = run.mock.calls[0]
-    expect(hosts).toEqual(["192.0.2.6"])
+    expect(hosts).toEqual([secondNode])
     expect(vars).toMatchObject({
       pve_node_profile: "member",
       pve_node_name: "node-b",
@@ -191,7 +204,7 @@ describe.each(pveNextOnlyTargets)("%s", (_name, target) => {
       run.mockClear()
       if (selector) process.env.PVE_NODE = selector
       await target(configuration())
-      expect(hostsPlayed()).toEqual([["192.0.2.5"]])
+      expect(hostsPlayed()).toEqual([[pveNext]])
     }
   })
 
@@ -210,9 +223,9 @@ describe.each(pveNextOnlyTargets)("%s", (_name, target) => {
 // Intent: the storage guard is pve-next's only. pve-node-2's storage port is not the I226-V, so the
 // play refuses that node before it reads a host, and pve-next keeps its login as before.
 describe("deploy-storage-guard", () => {
-  it("installs on pve-next without PVE_NODE with its login as before, and no host key pinned", async () => {
+  it("installs on pve-next without PVE_NODE with its login as before", async () => {
     await deployStorageGuard(configuration())
-    expect(hostsPlayed()).toEqual([["192.0.2.5"]])
+    expect(hostsPlayed()).toEqual([[pveNext]])
     expect(run.mock.calls[0][2]).not.toHaveProperty("storage_guard_login")
     expect(identity).not.toHaveBeenCalled()
   })
@@ -228,15 +241,17 @@ describe("deploy-storage-guard", () => {
 })
 
 describe.each(storageTargets)("%s on a node of its own", (_name, target) => {
-  it("acts on pve-next without PVE_NODE, with no host key pinned, as before", async () => {
+  it("acts on pve-next without PVE_NODE, with its saved host key pinned", async () => {
     await target(configuration())
     const [, hosts, vars, , secretVars] = run.mock.calls[0]
-    expect(hosts).toEqual(["192.0.2.5"])
+    expect(hosts).toEqual([pveNext])
     expect(vars).not.toHaveProperty("pve_node_name")
-    expect(secretVars).toMatchObject({ ansible_password: " next root password\n" })
+    expect(secretVars).toMatchObject({
+      ansible_password: " next root password\n",
+    })
     expect(identity.mock.calls[0][3]).toEqual({
       destination: "root@192.0.2.5",
-      hostKey: undefined,
+      host: pveNext,
     })
   })
 
@@ -244,7 +259,7 @@ describe.each(storageTargets)("%s on a node of its own", (_name, target) => {
     process.env.PVE_NODE = "pve-node-2"
     await target(configuration())
     const [, hosts, vars, , secretVars] = run.mock.calls[0]
-    expect(hosts).toEqual(["192.0.2.6"])
+    expect(hosts).toEqual([secondNode])
     expect(vars).toMatchObject({
       pve_node_profile: "member",
       pve_node_name: "node-b",
@@ -256,14 +271,16 @@ describe.each(storageTargets)("%s on a node of its own", (_name, target) => {
     })
     expect(identity.mock.calls[0][3]).toEqual({
       destination: "root@192.0.2.6",
-      hostKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPNODETWOHOSTKEYVALUE node-b",
+      host: secondNode,
     })
   })
 
   it("refuses an unknown node before it reads a host or runs a play", async () => {
     process.env.PVE_NODE = "pve-node-9"
     const api = configuration()
-    await expect(target(api)).rejects.toThrow("is not a node this repository reads")
+    await expect(target(api)).rejects.toThrow(
+      "is not a node this repository reads",
+    )
     expect(run).not.toHaveBeenCalled()
   })
 })
@@ -273,7 +290,7 @@ describe("verify-node-ready", () => {
     process.env.PVE_NODE = "pve-node-2"
     await verifyNodeReady(configuration())
     const [, hosts, vars] = run.mock.calls[0]
-    expect(hosts).toEqual(["192.0.2.6"])
+    expect(hosts).toEqual([secondNode])
     expect(run.mock.calls[0][0]).toMatch(/storage-verify\.yml$/)
     expect(vars).toMatchObject({
       pve_ready_snippet: "k8s-main-user.yaml",
@@ -323,7 +340,7 @@ describe("deploy", () => {
     process.env.PVE_NODE = "pve-node-2"
     await deploy(configuration())
     const [, hosts, vars, , secretVars] = run.mock.calls[0]
-    expect(hosts).toEqual(["192.0.2.6"])
+    expect(hosts).toEqual([secondNode])
     expect(secretVars).toMatchObject({
       ansible_password: "\tnode two root password ",
     })

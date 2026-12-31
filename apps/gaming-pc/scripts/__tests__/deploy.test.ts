@@ -1,6 +1,7 @@
 import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import fs from "fs"
 import path from "path"
 import deploy from "../deploy"
@@ -19,6 +20,7 @@ const SECRETS = [PASSWORD, ANDREW_PASSWORD, NUT_PASSWORD]
 
 const values: Record<string, string> = {
   "gaming-pc/ip": "10.2.0.60",
+  "gaming-pc/ssh-host-key": standInHostKey("gaming-pc"),
   "gaming-pc/user": "Gamer",
   "gaming-pc/username": "gamer",
   "gaming-pc/password": PASSWORD,
@@ -73,7 +75,13 @@ describe("deploy", () => {
     const [playbook, hosts, vars, privateKey] = (runPlaybook as jest.Mock).mock
       .calls[0]
     expect(playbook).toBe(path.join(__dirname, "..", "deploy.yml"))
-    expect(hosts).toEqual(["10.2.0.60"])
+    expect(hosts).toEqual([
+      {
+        machine: "gaming-pc",
+        address: "10.2.0.60",
+        hostKey: standInHostKey("gaming-pc"),
+      },
+    ])
     expect(privateKey).toBeUndefined()
     expect(vars).toEqual({
       ansible_user: "gamer",

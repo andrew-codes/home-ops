@@ -11,20 +11,14 @@
     node_name: k8s-ci
     # Windows in which the machine stops answering last up to about 4 minutes; this waits a little longer.
     connection_wait_seconds: 360
+    # ssh writes its messages to the file that scripts/deploy.ts names, which reads there why a
+    # connection failed. sftp and scp cannot, so files are copied over this ssh too.
+    ansible_ssh_extra_args: -o LogLevel=INFO {{ ('-E ' ~ (ssh_log | quote)) if ssh_log is defined else '' }}
+    ansible_ssh_transfer_method: piped
 
   pre_tasks:
     - name: Wait for the machine to answer over SSH
-      block:
-        - name: Wait for an SSH login
-          ansible.builtin.wait_for_connection:
-            timeout: "{{ connection_wait_seconds }}"
-            sleep: 5
-      rescue:
-        - name: Stop when the machine does not answer in time
-          ansible.builtin.fail:
-            msg: >-
-              The CI machine did not answer over SSH within {{ connection_wait_seconds }} seconds.
-              Nothing was changed. Run the deploy again when it answers.
+      ansible.builtin.import_tasks: tasks/ssh-login.yml
 
     - name: Gather facts
       ansible.builtin.setup:

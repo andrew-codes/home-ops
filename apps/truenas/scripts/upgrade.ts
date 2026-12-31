@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { savedHost } from "@ha/ssh-public-keys"
 import path from "path"
 
 type UpgradeOptions = { mode?: string }
@@ -32,12 +33,12 @@ const run = async (
   }
   logger.info(`TrueNAS upgrade, mode ${mode}`)
 
-  const truenasIp = await configurationApi.get("truenas/ip")
+  const truenas = await savedHost(configurationApi, "truenas")
   const truenasUsername = await configurationApi.get("truenas/username")
   const healthDir = await configurationApi.get("truenas/health-dir")
 
   const playbook = path.join(__dirname, "..", "src", "upgrade", "index.yml")
-  await runPlaybook(playbook, [truenasIp], {
+  await runPlaybook(playbook, [truenas], {
     ansible_user: truenasUsername,
     truenas_upgrade_mode: mode,
     truenas_upgrade_backup_dir: `${healthDir.replace(/\/+$/, "")}/upgrade-backups`,

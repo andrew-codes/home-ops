@@ -98,7 +98,8 @@ def items():
         "agents": {},
     }
     # What the set-up command saves, and the addresses and names each machine's check reads beside it. One key
-    # pair stands for all of them; the Mac mini keeps the pair its deploy jobs sign in with.
+    # pair signs in to all of them; the Mac mini keeps the pair its deploy jobs sign in with. Each item has a host key
+    # of its own, so a job that takes one from another item shows.
     found = vaults["home-ops"]
     for title, fields in (("pve-next", {"host": "192.0.2.41", "password": "Lantern-orchard-88"}), ("windows-dev", {"ip": "192.0.2.61", "username": "dev"}),
                           ("tailscale", {"ip": "192.0.2.63"}), ("truenas", {"username": "truenas-admin"}),
@@ -108,7 +109,7 @@ def items():
     for machine in ("proxmox", "k8s-ci", "windows-ci", "windows-dev", "k8s-main", "k8s-main-storage", "tailscale", "truenas",
                     "pihole2", "gaming-pc", "pbs"):
         found[machine + "-firstmate-ssh"] = {"public key": machine_public, "private key": machine_private,
-                                             "host-key": machine_public}
+                                             "host-key": key_pair(machine + "-host")[1]}
     del found["proxmox-firstmate-ssh"]["host-key"]
     # Each node has a host key of its own, so a job that pins one node's for the other shows.
     found["proxmox-firstmate-ssh"].update({"host-key-pve-next": machine_public,
@@ -172,7 +173,7 @@ elif argv[0] == "read":
     name = vault[3:]
     value = vaults[name][data["titles"][name][int(item.rsplit("-", 1)[1])]].get(field)
     if value is None:
-        sys.stderr.write("[ERROR] the field does not exist\n")
+        sys.stderr.write("[ERROR] could not read secret: item '%s/%s' does not have a field '%s'\n" % (vault, item, field))
         sys.exit(1)
     sys.stdout.write(value if "--no-newline" in argv or value.endswith("\n") else value + "\n")
 else:
@@ -566,7 +567,7 @@ class WindowsCiJobs:
         public = {name: self.items["home-ops"][name]["public key"].rsplit(" ", 1)[0]
                   for name in ("proxmox-firstmate-ssh", "windows-ci-firstmate-ssh")}
         # HOO-1506: the probe alone also signs in on k8s-main, for the storage target's controls.
-        control = self.line("192.0.2.30", "k8s-main-storage-firstmate-ssh")
+        control = self.line("192.0.2.30", "k8s-main-firstmate-ssh")
         control_public = self.items["home-ops"]["k8s-main-storage-firstmate-ssh"]["public key"].rsplit(" ", 1)[0]
         for job in self.NODE_JOBS + self.GUEST_JOBS:
             with self.subTest(job=job):
@@ -585,6 +586,18 @@ class WindowsCiJobs:
                 keys = [*public.values(), control_public] if probe else public.values()
                 self.assertEqual(loaded, sorted(keys) if guest_job else [public["proxmox-firstmate-ssh"]])
                 self.assertEqual(child["held"], [])
+
+    # HOO-1363: "The rebuild saves it, and the next deploy goes on". The probe's second login on k8s-main is an item of
+    # its own, and one made earlier still holds the host key of that day.
+    def test_requested_the_probe_holds_its_storage_login_to_the_key_a_deploy_of_k8s_main_trusts(self):
+        rebuilt, older = key_pair("rebuilt")[1], self.items["home-ops"]["k8s-main-firstmate-ssh"]["host-key"]
+        for case, own, trusted in (("the key a rebuild saved", {"ssh-host-key": rebuilt}, rebuilt),
+                                   ("no key in the machine's own item", {}, older)):
+            with self.subTest(case):
+                self.reset(lambda data: data["vaults"]["home-ops"]["k8s"].update(own))
+                _, child = self.run_windows("windows-ci:probe")
+                self.assertEqual([line.split()[1:] for line in child["files"]["HOME_OPS_KNOWN_HOSTS"].splitlines()
+                                  if line.startswith("192.0.2.30 ")], [trusted.split()[:2]])
 
     def test_requested_only_deploy_reset_is_handed_the_app_key(self):
         reference = "op://home-ops/arc-github-app/github_app_private_key"
@@ -701,6 +714,33 @@ class Jobs(WindowsCiJobs, Harness):
                              [home[node]["host"], *key["host-key-" + node].split()[:2]])
         self.assertEqual(child["files"]["HOME_OPS_IDENTITY"].split(), key["public key"].split()[:2])
 
+    # HOO-1363: "The rebuild saves it, and the next deploy goes on". The rebuild saves the new key in the machine's own
+    # item, and the older copy beside firstmate's login key, which nothing can edit, still holds the old one.
+    def test_requested_a_job_signs_in_only_to_the_key_a_rebuild_saved(self):
+        new = key_pair("rebuilt")[1]
+        data = self.reset(lambda data: data["vaults"]["home-ops"]["pve-next"].update({"ssh-host-key": new}))
+        code, receipt = self.run_job("k8s-main:move-plan", *self.inputs("k8s-main:move-plan"))
+        self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
+        [child] = self.seen()
+        older = data["vaults"]["home-ops"]["proxmox-firstmate-ssh"]
+        for prefix, key in (("HOME_OPS_PVE_NEXT", new), ("HOME_OPS_PVE_NODE_2", older["host-key-pve-node-2"])):
+            self.assertEqual(child["files"][prefix + "_KNOWN_HOSTS"].split()[1:3], key.split()[:2])
+
+    # The same words: a deploy refuses a saved field that is not one whole key, so a job may not take the key it starts
+    # with, nor fall back to the older copy.
+    def test_requested_a_job_does_not_start_on_a_field_that_is_not_one_key(self):
+        saved, other = key_pair("saved")[1], key_pair("other")[1]
+        for title, field, text in (("pve-next", "ssh-host-key", saved + "\n" + other),
+                                   ("pve-next", "ssh-host-key", saved[:40]),
+                                   ("proxmox-firstmate-ssh", "host-key-pve-node-2", saved + "\n" + other),
+                                   ("proxmox-firstmate-ssh", "public key", saved + "\n" + other)):
+            with self.subTest(field=field, text=text):
+                self.reset(lambda data: data["vaults"]["home-ops"][title].update({field: text}))
+                code, receipt = self.run_job("k8s-main:move-plan", *self.inputs("k8s-main:move-plan"))
+                self.assertEqual((code, receipt["STAGE"], receipt.get("FIELD")),
+                                 (1, "FIELD_FORMAT", title + "/" + field), receipt)
+                self.assertEqual(self.seen(), [])
+
     # HOO-1105: each entry names its "Nx target or script" and the "vault fields and SSH keys it may load".
     def test_requested_pbs_deploy_gets_its_fields_and_no_others(self):
         self.reset(also_read=["op://home-ops/unifi/password", "op://Private/andrew-mbp/public key"])
@@ -812,7 +852,8 @@ class Jobs(WindowsCiJobs, Harness):
             code, receipt = self.run_job("pihole:phone-status")
             self.assertEqual((code, receipt["STAGE"]), (0, "OK"), receipt)
             self.assertNotIn("pbs", json.dumps([call for call in self.calls() if call[0] == "read"]))
-            self.assertEqual(len([call for call in self.calls() if call[0] == "read"]), 4)
+            # Four values, and the machine's own host key field, which is absent here.
+            self.assertEqual(len([call for call in self.calls() if call[0] == "read"]), 5)
         finally:
             listing.write_bytes(kept)
             subprocess.run(git + ["--no-assume-unchanged", "scripts/bin/home-ops-jobs.json"], check=True)

@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { savedHost } from "@ha/ssh-public-keys"
 import { readFileSync } from "fs"
 import path from "path"
 import { parse } from "yaml"
@@ -57,12 +58,14 @@ const run = async (
     logger.warn(error)
     return
   }
+  // Before a value goes into the environment below: without a usable host key nothing is sent.
+  const truenas = await savedHost(configurationApi, "truenas", truenasIp)
   const playbook = path.join(deployDir, "index.yml")
   // The storage guard is the one change made on its own, so a run of its tag
   // alone reads only what the guard uses and signs in to nothing else. The guard
   // keeps its start-up script in truenas/health-dir.
   if (process.env.ANSIBLE_RUN_TAGS === "storage-guard") {
-    await runPlaybook(playbook, [truenasIp], {
+    await runPlaybook(playbook, [truenas], {
       ansible_user: truenasUsername,
       health_dir: await configurationApi.get("truenas/health-dir"),
     })
@@ -148,7 +151,7 @@ const run = async (
     delete process.env.TRUENAS_NUT_PASSWORD
   }
 
-  await runPlaybook(playbook, [truenasIp], {
+  await runPlaybook(playbook, [truenas], {
     ansible_user: truenasUsername,
     observability_host: observabilityHost,
     health_dir: healthDir,

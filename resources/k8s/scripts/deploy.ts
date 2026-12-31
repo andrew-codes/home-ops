@@ -3,6 +3,7 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { kubectl } from "@ha/kubectl"
 import { logger } from "@ha/logger"
+import { savedHost } from "@ha/ssh-public-keys"
 import fs from "fs/promises"
 import path from "path"
 import { requireConfig } from "./config"
@@ -14,7 +15,7 @@ const run = async (
   options?: Record<string, string>,
 ): Promise<void> => {
   const env = await requireConfig(configurationApi, "env")
-  const ip = await requireConfig(configurationApi, "k8s/ip")
+  const node = await savedHost(configurationApi, "k8s-main")
   const networkCIDR = await requireConfig(
     configurationApi,
     "k8s/pod-network-cidr",
@@ -34,7 +35,7 @@ const run = async (
 
   await runPlaybook(
     path.join(__dirname, "..", "src", "deployment", "deploy.yml"),
-    [ip],
+    [node],
     {
       podNetwork: networkCIDR,
       podNetworkSubnet: `${networkCIDR.split("/")[0]}/24`,

@@ -1,29 +1,22 @@
 import { logger } from "@ha/logger"
 import { throwIfError } from "@ha/shell-utils"
+import { withHostKeyPin } from "@ha/ssh-public-keys"
+import type { MachineHost } from "@ha/ssh-public-keys"
 import { spawn, spawnSync } from "node:child_process"
 import { once } from "node:events"
+import { readFileSync } from "node:fs"
+import path from "node:path"
 import type { Readable } from "node:stream"
 import { text } from "node:stream/consumers"
 import { setTimeout as sleep } from "node:timers/promises"
 import sh from "shelljs"
+import { parse } from "yaml"
 
 // Pinned so Ansible does not warn on every run that a later-installed Python
 // could change the discovered interpreter. /usr/bin/python3 is the stable
 // link on Debian and Ubuntu based hosts. A caller can still override it.
 const defaultVars: Record<string, any> = {
   ansible_python_interpreter: "/usr/bin/python3",
-}
-
-/**
- * Playbook variables that make every login check the host against ~/.ssh/known_hosts,
- * whatever runPlaybook's environment says. No connection is shared, since one that an
- * unchecked run left open would be reused without the check.
- */
-const checkedHostKeyVars = {
-  ansible_host_key_checking: true,
-  // Without "yes" a terminal asks, and a typed yes records a key nobody compared.
-  ansible_ssh_common_args: "-o StrictHostKeyChecking=yes",
-  ansible_ssh_args: "-C -o ControlPath=none",
 }
 
 /**
@@ -102,13 +95,22 @@ const buildPlaybookCommand = (
 // to begin within them.
 const interruptGraceMs = 3_000
 
-const groupRuns = (group: number): boolean => {
+/** Says whether the group was there to take the signal; 0 only asks. */
+const signalGroup = (group: number, signal: NodeJS.Signals | 0): boolean => {
   try {
-    process.kill(-group, 0)
+    process.kill(-group, signal)
     return true
   } catch {
     return false
   }
+}
+
+/** Interrupts the process group and settles once it is gone, by a kill when the interrupt does not end it. */
+const endGroup = async (group: number): Promise<void> => {
+  if (!signalGroup(group, "SIGINT")) return
+  const deadline = Date.now() + interruptGraceMs
+  while (signalGroup(group, 0) && Date.now() < deadline) await sleep(100)
+  while (signalGroup(group, "SIGKILL")) await sleep(100)
 }
 
 /**
@@ -130,18 +132,9 @@ const runInterruptible = async (
     stdio: ["ignore", "inherit", "inherit"],
   })
   const ended = once(child, "close") as Promise<[number | null, string | null]>
-  const group = child.pid
-  const interrupt = async (): Promise<void> => {
-    if (group === undefined || !groupRuns(group)) return
-    process.kill(-group, "SIGINT")
-    const deadline = Date.now() + interruptGraceMs
-    while (groupRuns(group) && Date.now() < deadline) await sleep(100)
-    if (groupRuns(group)) process.kill(-group, "SIGKILL")
-    while (groupRuns(group)) await sleep(100)
-  }
   let interrupted: Promise<void> | undefined
   const onAbort = () => {
-    interrupted = interrupt()
+    if (child.pid !== undefined) interrupted = endGroup(child.pid)
   }
   signal.addEventListener("abort", onAbort, { once: true })
   try {
@@ -193,69 +186,171 @@ const runUninterruptible = async (
   }
 }
 
+/** What Ansible gives ssh when a caller names nothing of its own. */
+const defaultSshArgs = "-C -o ControlMaster=auto -o ControlPersist=60s"
+
+/**
+ * The hosts of plays that need no saved key from their caller: the plays that sign in to a CI
+ * machine (resources/k8s-ci, resources/windows-ci), whose key the play that makes the machine
+ * records on this computer, and plays that run on this computer. runPlaybook starts nothing when a play of the file
+ * signs in to a machine and its vars_files do not turn the host key check on.
+ */
+type PlayChecks = { playChecks: ReadonlyArray<string> }
+
+type PlaybookHosts = ReadonlyArray<MachineHost> | PlayChecks
+
+const checksItself = (hosts: PlaybookHosts): hosts is PlayChecks =>
+  "playChecks" in hosts
+
+const readPlays = (file: string): Array<Record<string, unknown>> =>
+  parse(readFileSync(file, "utf8"), { logLevel: "silent" })
+
+/**
+ * Throws unless every play that signs in to a machine turns host key checking on in a file of its
+ * vars_files.
+ */
+const requireOwnCheck = (playbookPath: string): void => {
+  const folder = path.dirname(playbookPath)
+  for (const play of readPlays(playbookPath)) {
+    if (play.connection === "local") continue
+    const files = Array.isArray(play.vars_files) ? play.vars_files : []
+    const checked = files.some((file) => {
+      const vars = parse(
+        readFileSync(path.resolve(folder, String(file)), "utf8"),
+        { logLevel: "silent" },
+      )
+      return vars?.ansible_host_key_checking === true
+    })
+    if (!checked) {
+      throw new Error(
+        `A play of ${playbookPath} does not check the host key itself, so it was not started. Hand runPlaybook the machine with its saved host key.`,
+      )
+    }
+  }
+}
+
 type PlaybookOptions = {
   /** Stops the play: runPlaybook then rejects with the signal's reason, after the play has ended. */
   signal?: AbortSignal
   /**
    * Shows nothing the play or ssh prints, and keeps the hosts out of the log: for a run whose
-   * output must hold no address. A failure then says only the status. Not for a run with
-   * `signal` or `uninterruptible`.
+   * output must hold no address. A failure then says only the status, or which machine's host key
+   * did not pass. Not for a run with `signal` or `uninterruptible`.
    */
   quiet?: boolean
-  /** Lets the play run to its end even when this process is interrupted or killed: for one that cleans up. */
+  /**
+   * Lets the play run to its end even when this process is interrupted or killed: for one that cleans up. On
+   * a single machine it also starts at once, and Ansible's own sign-in is what checks the host key.
+   */
   uninterruptible?: boolean
+  /** Machines that tasks are delegated to and the inventory does not hold. */
+  delegates?: ReadonlyArray<MachineHost>
 }
 
 /**
- * Runs a playbook. `secretVars` (passwords, keys) never appear on the command
+ * Runs a playbook against machines whose SSH host key is known. Every machine is asked for its key
+ * first, over a connection that offers no credential, and when one presents another key than the
+ * saved one, nothing is started and nothing is sent to any of them (HostKeyRefused). The same goes
+ * for a run on several machines when one of them still gives no answer after a minute. The only
+ * machine of a run is left to Ansible then, whose own connections carry the same check.
+ *
+ * `secretVars` (passwords, keys) never appear on the command
  * line, so `ps` and the shell history do not show them, and runPlaybook writes
  * them to no file: they travel in the environment of ansible-playbook alone.
  */
 const runPlaybook = async (
   playbookPath: string,
-  hosts: Array<string>,
+  hosts: PlaybookHosts,
   vars?: Record<string, any> | undefined,
   privateKeyPath?: string | undefined,
   secretVars?: Record<string, any> | undefined,
-  { signal, uninterruptible, quiet }: PlaybookOptions = {},
+  { signal, uninterruptible, quiet, delegates = [] }: PlaybookOptions = {},
 ): Promise<void> => {
-  sh.env["ANSIBLE_HOST_KEY_CHECKING"] = "False"
+  // The pinned form sets this for each connection as well. It also has to beat an ansible.cfg of the
+  // account that turns the check off.
+  sh.env["ANSIBLE_HOST_KEY_CHECKING"] = "True"
   sh.env["OBJC_DISABLE_INITIALIZE_FORK_SAFETY"] = "YES"
 
-  const on = quiet ? "" : ` on hosts ${hosts.join(",")}`
-  logger.info(`Running playbook ${playbookPath}${on}`)
   const secrets = secretVarsJson(secretVars ?? {})
   const secretNames = Object.keys(JSON.parse(secrets))
-  const command = buildPlaybookCommand(
-    playbookPath,
-    hosts,
-    vars,
-    privateKeyPath,
-    secretNames,
-  )
   // For this command only, never on process.env: shelljs writes the whole
   // environment of any command it runs synchronously to a temporary file.
   const env =
     secretNames.length > 0
       ? { ...process.env, [secretVarsVariable]: secrets }
       : process.env
-  if (uninterruptible) {
-    await runUninterruptible(command, env)
-    return
-  }
-  if (signal) {
-    await runInterruptible(command, env, signal)
-    return
-  }
-  if (quiet) {
-    const child = spawn("/bin/sh", ["-c", command], { env, stdio: "ignore" })
-    const [code] = (await once(child, "close")) as [number | null]
-    if (code !== 0) {
-      throw new Error(`ansible-playbook ended with status ${code}`)
+  const play = async (
+    addresses: string[],
+    playVars: Record<string, any> | undefined,
+  ): Promise<void> => {
+    const on = quiet ? "" : ` on hosts ${addresses.join(",")}`
+    logger.info(`Running playbook ${playbookPath}${on}`)
+    const command = buildPlaybookCommand(
+      playbookPath,
+      addresses,
+      playVars,
+      privateKeyPath,
+      secretNames,
+    )
+    if (uninterruptible) {
+      await runUninterruptible(command, env)
+      return
     }
+    if (signal) {
+      await runInterruptible(command, env, signal)
+      return
+    }
+    if (quiet) {
+      const child = spawn("/bin/sh", ["-c", command], { env, stdio: "ignore" })
+      const [code] = (await once(child, "close")) as [number | null]
+      if (code !== 0) {
+        throw new Error(`ansible-playbook ended with status ${code}`)
+      }
+      return
+    }
+    await throwIfError(sh.exec(command, { async: true, silent: false, env }))
+  }
+
+  if (checksItself(hosts)) {
+    requireOwnCheck(playbookPath)
+    await play([...hosts.playChecks], vars)
     return
   }
-  await throwIfError(sh.exec(command, { async: true, silent: false, env }))
+  const sshArgs: string = vars?.ansible_ssh_args ?? defaultSshArgs
+  const machines = [...hosts, ...delegates]
+  await withHostKeyPin(
+    machines,
+    (pin) =>
+      play(
+        hosts.map(({ address }) => address),
+        {
+          ...vars,
+          ansible_host_key_checking: true,
+          // At the front of the first options Ansible gives ssh, which keeps the first value of each.
+          ansible_ssh_args: [...pin.sshArgs, sshArgs].join(" "),
+          // Without a folder of the run's own, Ansible would go on using a connection that an
+          // unchecked run left open to the same address. The second one drops a path an ansible.cfg names.
+          ansible_control_path_dir: pin.controlFolder,
+          ansible_control_path: "",
+        },
+      ),
+    {
+      user: vars?.ansible_user,
+      route: {
+        options: [sshArgs, vars?.ansible_ssh_common_args ?? ""]
+          .join(" ")
+          .split(/\s+/)
+          .filter(Boolean),
+        sshCommand: vars?.ansible_ssh_executable,
+      },
+      signal,
+      quiet,
+      // One that cleans up has to be running before nx ends this process, a few seconds after a
+      // Ctrl-C, and a machine that is off would hold the question longer than that. That holds for
+      // a play on one machine: with several, the first could be changed before another is refused.
+      skip: uninterruptible && machines.length === 1,
+    },
+  )
 }
 
 const installedCollectionVersion = (name: string): string | undefined => {
@@ -306,10 +401,5 @@ const ensureCollection = (name: string): string => {
   return installed ? `installed (${installed})` : "installed"
 }
 
-export type { PlaybookOptions }
-export {
-  buildPlaybookCommand,
-  checkedHostKeyVars,
-  ensureCollection,
-  runPlaybook,
-}
+export type { PlaybookHosts, PlaybookOptions }
+export { buildPlaybookCommand, endGroup, ensureCollection, runPlaybook }

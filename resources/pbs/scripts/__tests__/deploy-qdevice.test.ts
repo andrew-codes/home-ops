@@ -46,7 +46,9 @@ describe("deploy-qdevice", () => {
     expect(runPlaybook).toHaveBeenCalledTimes(1)
     const [playbook, hosts, vars] = call()
     expect(playbook).toBe(path.join(__dirname, "..", "qdevice.yml"))
-    expect(hosts).toEqual(["10.2.0.50"])
+    expect(hosts).toEqual([
+      { machine: "pbs", address: "10.2.0.50", hostKey: HOST_KEY },
+    ])
     expect(vars).toMatchObject({
       ansible_user: "admin",
       pbs_qdevice_nodes: ["10.2.0.5", "10.2.0.6"],
