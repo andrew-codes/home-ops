@@ -817,13 +817,13 @@ class ReadJobs(OnNodes):
                       ["as-ssh", "-o", "BatchMode=yes", "root@" + TARGET, "date", "+%s"],
                       ["as-ssh", *hop(), "rm", "-rf", "/var/lib/vz"],
                       ["as-ssh", *hop(), "cat", "/etc/ssh/ssh_host_rsa_key"],
-                      # Reads, so only the check of the hop itself refuses them.
                       # Reads of the board job alone. A play would print their whole answer.
                       ["as", "pve-node-2", "dmidecode", "-s", "baseboard-product-name"],
                       ["as", "pve-node-2", "lspci", "-D", "-vv", "-d", "::0604"],
                       ["as-ssh", *hop(), "dmidecode", "-t", "slot"],
                       ["as", "pve-node-2", "dmidecode", "-s", "system-serial-number"],
                       ["as-ssh", *hop(), "dmidecode", "-s", "baseboard-serial-number"],
+                      # Reads, so only the check of the hop itself refuses them.
                       ["as-ssh", *hop(key="host-pve-next"), "date", "+%s"],
                       ["as-ssh", *hop(node="pve-next"), "date", "+%s"],
                       ["as-ssh", *hop(check="no"), "date", "+%s"],
