@@ -1,6 +1,9 @@
 #!/usr/bin/python3 -I
 """Sign in to one machine with the key and host key its job was handed, and run `hostname`, which changes
-nothing and is a command on every system the jobs reach."""
+nothing and is a command on every system the jobs reach. It names the fingerprint of the host key the machine
+proved to hold, for a comparison with the record of another computer."""
+import base64
+import hashlib
 import ipaddress
 import os
 import subprocess
@@ -25,13 +28,17 @@ def main():
              '-o', f'IdentityAgent="{socket}"', '-l', user, host, 'hostname'],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=40,
         )
+        # The job's file holds one key, so a sign-in took that one.
+        with open(known_hosts) as file:
+            _, _, key = file.read().split()
+        digest = base64.b64encode(hashlib.sha256(base64.b64decode(key)).digest()).decode().rstrip('=')
     except (KeyError, ValueError, OSError, subprocess.TimeoutExpired) as error:
         print(f'FAIL  {machine}: {type(error).__name__}')
         return 1
     if result.returncode or not result.stdout.strip():
         print(f'FAIL  {machine}: ssh ended with status {result.returncode}')
         return 1
-    print(f'PASS  {machine}: signed in as its key allows')
+    print(f'PASS  {machine}: signed in as its key allows. Its host key is SHA256:{digest}')
     return 0
 
 

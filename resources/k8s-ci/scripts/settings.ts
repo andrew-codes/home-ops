@@ -1,6 +1,10 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
-import { joinSshPublicKeys, parseSshPublicKeyFields } from "@ha/ssh-public-keys"
+import {
+  joinSshPublicKeys,
+  parseSshPublicKeyFields,
+  savedHost,
+} from "@ha/ssh-public-keys"
 import { requireConfig } from "./config"
 import {
   apiUsername,
@@ -21,7 +25,7 @@ import {
 
 const hostnamePattern = /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/
 
-/** The second node: its Proxmox name and the address Ansible connects to. */
+/** The second node: its Proxmox name, and the address and host key Ansible connects to. */
 const loadNode = async (configurationApi: ConfigurationApi<Configuration>) => {
   const nodeName = await requireConfig(configurationApi, "pve-node-2/hostname")
   if (
@@ -34,7 +38,7 @@ const loadNode = async (configurationApi: ConfigurationApi<Configuration>) => {
   }
   return {
     nodeName,
-    nodeHost: await requireConfig(configurationApi, "pve-node-2/host"),
+    nodeHost: await savedHost(configurationApi, "pve-node-2"),
   }
 }
 

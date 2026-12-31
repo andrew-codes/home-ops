@@ -1,4 +1,5 @@
 import { runPlaybook } from "@ha/ansible"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import dnsRecords from "../../scripts/dns-records"
 import { buildDnsHosts } from "../dns-hosts"
 
@@ -59,6 +60,8 @@ describe("dns-records", () => {
         "home-gateway/ip": "100.101.102.103\n",
         "pihole/ip": "10.0.0.2",
         "pihole2/ip": "10.0.0.3",
+        "pihole/ssh-host-key": standInHostKey("pihole"),
+        "pihole2/ssh-host-key": standInHostKey("pihole2"),
         "pihole/password": "correct-horse",
       }),
     )
@@ -66,7 +69,18 @@ describe("dns-records", () => {
     const [playbook, hosts, vars, , secretVars] =
       mockedRunPlaybook.mock.calls[0]
     expect(playbook).toMatch(/src\/dns-records\/index\.yml$/)
-    expect(hosts).toEqual(["10.0.0.2", "10.0.0.3"])
+    expect(hosts).toEqual([
+      {
+        machine: "pihole",
+        address: "10.0.0.2",
+        hostKey: standInHostKey("pihole"),
+      },
+      {
+        machine: "pihole2",
+        address: "10.0.0.3",
+        hostKey: standInHostKey("pihole2"),
+      },
+    ])
     expect(vars).toEqual({ dnsHosts: buildDnsHosts("100.101.102.103") })
     // The play signs in with it to read the records of the running Pi-hole. Among
     // `vars` it would be on ansible-playbook's command line.

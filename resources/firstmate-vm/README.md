@@ -22,8 +22,8 @@ VM itself, see [Resizing, rebuilding, removing](#resizing-rebuilding-removing). 
 it, plan a safe window before running `deploy` and then `verify`. The deploy can restart Tailscale.
 
 `provision` stops before it changes anything if the VM does not fit in the host's memory next to k8s-main
-and windows-dev. Both were made smaller on 2026-12-14, so it fit. windows-dev's configuration is 48 GiB again
-since 2026-12-22, so once windows-dev runs with that, `provision` stops, see [Memory budget](#memory-budget).
+and windows-dev. Both were made smaller on 2026-12-14, so it fit. The 48 GiB windows-dev declaration from
+2026-12-22 was never applied; its running and declared size is 32 GiB. See [Memory budget](#memory-budget).
 
 The `nx` commands read 1Password. If the terminal loads an `OP_SERVICE_ACCOUNT_TOKEN` that cannot
 see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
@@ -34,16 +34,16 @@ see the `home-ops` vault, run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 4. `OP_VAULT=home-ops yarn nx run firstmate-vm:deploy` sets up the guest. Drain active work and plan a safe window before running it again.
 5. `OP_VAULT=home-ops yarn nx run firstmate-vm:verify` prints PASS or FAIL per check.
 
-| Target                            | What it does                                                                                                                                                         | Changes something |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
-| `plan`                            | `terraform init` and `terraform plan` only.                                                                                                                          | No                |
-| `provision`                       | Terraform plan, then prepares the host, applies that plan and waits for the guest agent and SSH.                                                                     | Yes               |
-| `deploy`                          | Ansible over SSH as the admin user. Applies devtools and `kernel-limits` too; pass `--devtools=false` to skip it for one run.                                        | Yes               |
-| `resize-disk`                     | [Grows the disk](#growing-the-disk) of the VM that exists to the declared size, without a restart. Run once after that size changed; `provision` never does it.      | Yes               |
-| `kernel-limits`                   | Raises the guest's [inotify limit](#inotify-limit-for-container-tests) and nothing else. Restarts nothing, so it needs no safe window.                               | Yes               |
-| `infinitary-computers`            | Installs the [sender](#infinitary-computers-in-grafana) behind the computers dashboard and nothing else. Restarts nothing, so it needs no safe window.               | Yes               |
-| `verify`                          | Checks over SSH. Exits non-zero when any check fails. Its only write is one probe file, created and removed in the share's `.git`.                                   | Probe file only   |
-| `clean/provision`, `lint`, `test` | Drop the clone's Terraform working files, check syntax and formatting, run the jest, Python, Terraform and alert rule tests (the last need Docker). No host contact. | Local only        |
+| Target                            | What it does                                                                                                                                                                                            | Changes something |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
+| `plan`                            | `terraform init` and `terraform plan` only.                                                                                                                                                             | No                |
+| `provision`                       | Terraform plan, then prepares the host, applies that plan, waits for the guest agent and SSH, and saves a new guest's [host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes). | Yes               |
+| `deploy`                          | Ansible over SSH as the admin user. Applies devtools and `kernel-limits` too; pass `--devtools=false` to skip it for one run.                                                                           | Yes               |
+| `resize-disk`                     | [Grows the disk](#growing-the-disk) of the VM that exists to the declared size, without a restart. Run once after that size changed; `provision` never does it.                                         | Yes               |
+| `kernel-limits`                   | Raises the guest's [inotify limit](#inotify-limit-for-container-tests) and nothing else. Restarts nothing, so it needs no safe window.                                                                  | Yes               |
+| `infinitary-computers`            | Installs the [sender](#infinitary-computers-in-grafana) behind the computers dashboard and nothing else. Restarts nothing, so it needs no safe window.                                                  | Yes               |
+| `verify`                          | Checks over SSH. Exits non-zero when any check fails. Its only write is one probe file, created and removed in the share's `.git`.                                                                      | Probe file only   |
+| `clean/provision`, `lint`, `test` | Drop the clone's Terraform working files, check syntax and formatting, run the jest, Python, Terraform and alert rule tests (the last need Docker). No host contact.                                    | Local only        |
 
 `test` runs the Python tests several at a time with [`tests/run_in_parallel.py`](tests/run_in_parallel.py),
 one per processor it may use unless `FIRSTMATE_VM_TEST_JOBS` sets how many. Most of them run a whole
@@ -63,8 +63,8 @@ Deploy leaves an existing working `op` in place. Otherwise it installs only the 
 checksum-checked release archive. Verify runs `op --version` as the admin user and reports PASS or FAIL.
 
 For a CLI-only install and version check, run `OP_VAULT=home-ops yarn nx run firstmate-vm:deploy-op`
-from Andrew's MacBook Pro with approval. It requires direct SSH and an already verified server key in
-`~/.ssh/known_hosts`. It refuses configured proxies and does not change SSH trust. This target restarts nothing. It does not install the app,
+from Andrew's MacBook Pro with approval. It requires direct SSH and the guest's saved
+[host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes). It refuses configured proxies and does not change SSH trust. This target restarts nothing. It does not install the app,
 configure a 1Password account.
 
 Live Home Ops commands run here only as jobs of the [reviewed list](../../scripts/bin/home-ops-jobs.md), with a
@@ -98,7 +98,7 @@ defines the VM, Ansible sets up the guest.
 | VM id, name       | `30100`, `firstmate`                                             | Outside the `1<ip>` (k8s-main) and `2<ip>` (containers) ranges, and next to windows-dev (`30000`).                                                  |
 | Clone             | the Ubuntu 24.04 template (`proxmox/vm-template-id`), full clone | The template is only read. No home-ops play builds it now: `resources/k8s` builds its template on pve-node-2 under its own ID.                      |
 | CPU               | `host`, 1 socket x 24 cores, `units` 50, no limit or affinity    | Under contention, k8s-main and windows-dev each get twice firstmate's CPU share. The replay at 24 leaves about six threads for windows-dev.         |
-| Memory            | 49152 MiB (48 GiB) maximum, 24576 MiB (24 GiB) balloon floor     | See [Memory budget](#memory-budget).                                                                                                                |
+| Memory            | 49152 MiB (48 GiB) maximum, 24576 MiB (24 GiB) balloon floor     | pve-next's memory target is set to 85% on 2026-12-30; see [Memory budget](#memory-budget).                                                          |
 | Machine, firmware | `q35`, OVMF with a 4m EFI disk                                   | As asked. The template is a SeaBIOS one; its clone boots with OVMF.                                                                                 |
 | System disk       | 1024 GiB on `local-lvm`, `scsi0`, virtio-scsi, discard, thin     | Proxmox's 1T, and only used blocks count. The size of a new VM; the VM that exists grows [in a step of its own](#growing-the-disk).                 |
 | Network           | virtio on `vmbr0`, static address from cloud-init                | As k8s-main: `firstmate-vm/ip`, gateway `unifi/ip`.                                                                                                 |
@@ -109,40 +109,46 @@ defines the VM, Ansible sets up the guest.
 
 ## Memory budget
 
-`pve-next` has 123.5 GiB. The numbers come from Grafana: windows-dev is pinned at its configured memory
-by GPU passthrough, the host takes about 6.3 GiB, the two containers about 5 GiB.
+`pve-next` has 123.5 GiB. Grafana shows windows-dev pinned at its configured memory by GPU passthrough; the host
+takes about 6.3 GiB and the two containers about 5 GiB. The 85% memory target was set on Dec 30. In the 42
+one-minute readings after the change, used memory stayed above 80% and peaked at 83%, while Proxmox continued
+giving memory out. firstmate grew from 33.5 GiB to 47.9 GiB of its 48 GiB maximum, and windows-dev reached 32 GiB.
+At least 21.0 GiB remained available, swap did not grow, and guest memory pressure was 0. These readings show a
+limit above 83%, not the exact 85%; no memory return at 85% was observed.
 
-| Claim                           | GiB       |
-| ------------------------------- | --------- |
-| Host (Proxmox, QEMU, cache)     | 6.3       |
-| Containers (pihole1, tailscale) | 5         |
-| windows-dev                     | 48        |
-| k8s-main                        | 24        |
-| firstmate maximum               | 48        |
-| **Total**                       | **131.3** |
-| Over 123.5 by                   | about 8   |
+| Claim                           | GiB         |
+| ------------------------------- | ----------- |
+| Host (Proxmox, QEMU, cache)     | 6.3         |
+| Containers (pihole1, tailscale) | 5           |
+| windows-dev                     | 32          |
+| k8s-main                        | 24          |
+| firstmate maximum               | 48          |
+| **Total**                       | **115.3**   |
+| **Below 123.5 by**              | **about 8** |
 
-windows-dev's configuration went back to 48 GiB (and 32 cores) on 2026-12-22, so once it runs with that, the
-maximums no longer fit. While the host is above 80%, Proxmox holds firstmate near its 24 GiB balloon floor, and
-busy moments lean on the host's 8 GiB of swap; the measurements are in windows-dev's
-[Room on `pve-next`](../windows-dev/README.md#room-on-pve-next). Without k8s-main on `pve-next`, the host's
-own use and the other claims add up to 107.3 GiB, with about 16 GiB to spare.
+The configured maximums now fit on `pve-next`. The target is configured to 85%, but these readings show a limit
+above 83%, not the exact 85%; no memory return at 85% was observed. windows-dev's 32 GiB floor means it keeps all
+its memory. The measurements are in windows-dev's [Room on `pve-next`](../windows-dev/README.md#room-on-pve-next).
+Without k8s-main on `pve-next`, the host's own use and the other claims add up to 91.3 GiB.
 
 `pve-prepare.yml` is stricter on purpose: it adds the **configured maximum** of every running guest
 (not the 6.3 GiB the host really takes), this VM's maximum and an 8 GiB reserve, and stops when the
 sum is above the host's memory. It reads the guests live, so it notices when one of them grows again.
-Once windows-dev runs with its 48 GiB (48 + 24 + 5 + 48 + 8 = 133 GiB), or with k8s-main back at 64 GiB, it
-fails, names the numbers and changes nothing. It reads every guest in the Proxmox cluster
+The configured maxima are 48 + 32 + 24 GiB for firstmate, windows-dev and k8s-main. The two running LXC
+containers' configured maxima add 5 GiB (pihole1 4 GiB and tailscale 1 GiB); with the 8 GiB reserve, the check
+totals 117 GiB, 6.5 GiB below 123.5 GiB. If k8s-main returns at 64 GiB, it fails, names the numbers and
+changes nothing. It reads every guest in the Proxmox cluster
 (`pvesh get /cluster/resources`) and counts only the running guests on `pve-next`, because only those share
 its memory. A guest that moves to another cluster node, such as k8s-main on `pve-node-2`, leaves the budget,
-and windows-dev's 48 GiB still counts.
+and windows-dev's 32 GiB still counts.
 
 - k8s-main uses about 6.8 GiB at the worst sustained moment (27 days of node and container
   metrics) and 21 GiB at the single worst working-set peak, so 24 GiB is generous. Its old 64 GiB let the
   guest hoard host memory as page cache.
-- 64 GiB for firstmate does not fit unless windows-dev drops to about 26 GiB. The maximum is a constant
-  in [`scripts/vm.ts`](scripts/vm.ts), and `tests/test_deploy.py` keeps it equal to the
-  `pve-prepare.yml` default.
+- 64 GiB for firstmate does not fit beside windows-dev at 32 GiB and k8s-main at 24 GiB. The two running LXC
+  containers' configured maxima total 5 GiB; with the 8 GiB reserve, the check totals 133 GiB, 9.5 GiB above
+  the host's 123.5 GiB. The maximum is a constant in [`scripts/vm.ts`](scripts/vm.ts), and `tests/test_deploy.py`
+  keeps it equal to the `pve-prepare.yml` default.
 - The balloon floor is what Proxmox squeezes the VM to when the host runs short.
 
 ## Admin account and 1Password
@@ -1183,7 +1189,7 @@ the guest, and the next run changes nothing until it has ended. Both commands ta
 at the same time never change it together: the second one stops and says so.
 
 **Login.** `resize-disk` and `provision` log in to `pve-next` with a key of `proxmox-ssh-key/public`, and only while it
-answers with the host key saved in `pve-next/ssh-host-key`. They ask the SSH agent for a signature first, so approve the
+answers with the host key saved for it in 1Password. They ask the SSH agent for a signature first, so approve the
 1Password prompt when it appears.
 
 **Room in the pool.** The disk is thin, so growing it takes no space by itself. On Dec 27, 2026 `local-lvm` had 923 of
@@ -1237,7 +1243,8 @@ item for the system disk only when the filesystem is smaller than that. `provisi
   [cloud-init template](src/provision/templates/cloud-init-user.yaml.j2):** cloud-init repeats its first-boot steps at
   the next **Reboot** in Proxmox. It locks the admin password, which the desktop and RDP need, and makes new SSH host
   keys. Any change of the template counts, even with the same keys and username, once `provision` has written the file
-  to the host. Your SSH key still works: run `yarn nx run firstmate-vm:deploy` **after** the Reboot to unlock the password.
+  to the host. Your SSH key still works. **After** the Reboot, run `scripts/bin/save-host-key firstmate-vm --through pve-next`, which reads
+  the [new host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) through that Proxmox node, then `yarn nx run firstmate-vm:deploy` to unlock the password.
   A `deploy` before the Reboot does not help, because the Reboot locks the password again.
 - **Rebuild:** `prevent_destroy` stops a plan that would destroy or replace the VM. Remove it by hand
   in `provision.tf`, deliberately, and restore it afterwards.

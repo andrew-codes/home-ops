@@ -1,5 +1,6 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import fs from "fs"
 import os from "os"
 import path from "path"
@@ -12,6 +13,7 @@ jest.mock("@ha/logger", () => ({
 const KEY = "tskey-auth-kTestNotReal-abcdef"
 const values: Record<string, string> = {
   "tailscale/ip": "192.0.2.17",
+  "tailscale/ssh-host-key": standInHostKey("tailscale"),
   "tailscale/auth-key": KEY,
   "tailscale/subnet-routes": "10.0.0.0/8,192.168.1.0/24",
 }
@@ -49,6 +51,14 @@ describe("deploy", () => {
       path.join(directory, "bin", "ansible-playbook"),
       ANSIBLE_PLAYBOOK,
       { mode: 0o755 },
+    )
+    // The question for the host key, which the real ssh would send to the test's address.
+    fs.writeFileSync(
+      path.join(directory, "bin", "ssh"),
+      "#!/bin/sh\nexit 255\n",
+      {
+        mode: 0o755,
+      },
     )
     process.env.PATH = `${path.join(directory, "bin")}:${searchPath}`
     process.env.RECORD = path.join(directory, "record")

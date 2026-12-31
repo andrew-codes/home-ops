@@ -7,12 +7,13 @@ import deployOffsitePrune from "../deploy-offsite-prune"
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
 
 // A disposable key made with ssh-keygen; the private half was discarded.
+const HOST_KEY =
+  "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto"
 const saved: Record<string, string> = {
   "pbs/ip": "10.2.0.50",
   "pbs/username": "admin",
   "pbs/password": "login pa$$word",
-  "pbs/ssh-host-key":
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto root@pbs",
+  "pbs/ssh-host-key": `${HOST_KEY} root@pbs`,
 }
 
 const configurationApi = () =>
@@ -42,7 +43,9 @@ describe("deploy-offsite-prune", () => {
       const [playbook, hosts, vars, , secretVars] = (runPlaybook as jest.Mock)
         .mock.calls[0]
       expect(playbook).toBe(path.join(__dirname, "..", "offsite-prune.yml"))
-      expect(hosts).toEqual(["10.2.0.50"])
+      expect(hosts).toEqual([
+        { machine: "pbs", address: "10.2.0.50", hostKey: HOST_KEY },
+      ])
       expect(vars.pbs_offsite_prune_check).toBe(check)
       expect(vars.ansible_ssh_common_args).toContain(
         "StrictHostKeyChecking=yes",

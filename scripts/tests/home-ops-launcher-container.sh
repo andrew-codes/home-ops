@@ -38,6 +38,7 @@ case "$*" in
 *'vault list'*) cat /fixture/scope;;
 *'item list --vault vhomeops '*) printf '%s\n' '[{"id":"ipihole","title":"pihole"},{"id":"iphonessh","title":"pihole-phone-ssh"}]';;
 *'op://vhomeops/ipihole/ip'*) printf '%s\n' 192.0.2.10;;
+*'op://vhomeops/ipihole/ssh-host-key'*) echo "[ERROR] item 'vhomeops/ipihole' does not have a field 'ssh-host-key'" >&2; exit 1;;
 *'op://vhomeops/iphonessh/host-key'*|*'op://vhomeops/iphonessh/public key'*) cat /fixture/test-key.pub;;
 *'op://vhomeops/iphonessh/private key'*) cat /fixture/test-key;;
 *) exit 1;;

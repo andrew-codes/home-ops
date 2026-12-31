@@ -1,0 +1,11 @@
+---
+# health_dir holds the health collector and the storage guard's script.
+- name: Check that the install directory is set
+  ansible.builtin.assert:
+    that:
+      - health_dir is defined
+      - health_dir | string is match('^/mnt/[^/]+/.+')
+    fail_msg: >-
+      health_dir (1Password field truenas/health-dir) must be an absolute
+      path to a directory on a pool dataset, under /mnt/<pool>/.
+    quiet: true

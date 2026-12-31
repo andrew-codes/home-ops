@@ -1,12 +1,15 @@
-import { checkedHostKeyVars, runPlaybook } from "@ha/ansible"
+import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import {
+  checkHostKeys,
   joinSshPublicKeys,
   parseSshPublicKeyFields,
   parseSshPublicKeys,
   requestSigning,
+  savedHost,
+  saveRebuiltHostKey,
 } from "@ha/ssh-public-keys"
 import * as terraform from "@ha/terraform"
 import path from "path"
@@ -19,7 +22,6 @@ const run = async (
   logger.info("Provisioning the Tailscale exit node")
   const ip1 = await configurationApi.get("tailscale/ip")
   const gateway = await configurationApi.get("unifi/ip")
-  const pveHost = await configurationApi.get("pve-next/host")
   const pmPassword = await configurationApi.get("pve-next/password")
   const hostname = `tailscale-${uuid()}`
   // Both Pi-holes, so the exit node's tailscaled (which forwards DNS through the
@@ -46,12 +48,16 @@ const run = async (
     ]),
   )
 
+  // Before Terraform, so that a wrong key stops the run with no container made.
+  const pveNext = await savedHost(configurationApi, "pve-next")
+  await checkHostKeys([pveNext])
+
   // Before Terraform, so a request nobody approves leaves no half-made container.
   for (const key of parseSshPublicKeys(
     "proxmox-ssh-key/public",
     await configurationApi.get("proxmox-ssh-key/public"),
   )) {
-    await requestSigning(`root@${pveHost}`, key)
+    await requestSigning(`root@${pveNext.address}`, key)
   }
 
   const vmId = ip1.split(".").slice(1).join("")
@@ -59,7 +65,7 @@ const run = async (
   var vars = {
     ip: `${ip1}/8`,
     gateway,
-    pmApiUrl: `https://${pveHost}:8006/api2/json`,
+    pmApiUrl: `https://${pveNext.address}:8006/api2/json`,
     pmUsername: "root@pam",
     pmPassword,
     sshKey,
@@ -76,12 +82,13 @@ const run = async (
 
   await runPlaybook(
     path.join(__dirname, "..", "src", "provision", "provision.yml"),
-    [pveHost],
+    [pveNext],
     {
-      ...checkedHostKeyVars,
       vmId,
     },
   )
+
+  await saveRebuiltHostKey("tailscale", pveNext)
 
   await deploy(configurationApi)
 }

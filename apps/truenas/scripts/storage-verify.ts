@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { savedHost } from "@ha/ssh-public-keys"
 import path from "path"
 
 import { storageVars } from "./storage-vars"
@@ -16,17 +17,23 @@ const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
   logger.info("Verifying the NAS storage network")
-  const truenasIp = await configurationApi.get("truenas/ip")
+  const truenas = await savedHost(configurationApi, "truenas")
   const truenasUsername = await configurationApi.get("truenas/username")
   const observabilityHost = await configurationApi.get("k8s/ip")
+  // Holds the storage guard's start-up script. Without it only the guard's check
+  // fails, so the other checks still run.
+  const healthDir = await configurationApi
+    .get("truenas/health-dir")
+    .catch(() => "")
 
   await runPlaybook(
     path.join(__dirname, "..", "src", "deploy", "storage-verify.yml"),
-    [truenasIp],
+    [truenas],
     {
       ansible_user: truenasUsername,
       observability_host: observabilityHost,
-      truenas_iscsi_portal_ip: truenasIp,
+      health_dir: healthDir,
+      truenas_iscsi_portal_ip: truenas.address,
       ...storageVars(process.env),
     },
   )

@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { savedHosts } from "@ha/ssh-public-keys"
 import path from "path"
 import { readDnsHosts } from "../src/dns-hosts"
 
@@ -17,13 +18,12 @@ const run = async (
 
   logger.info(`Setting ${dnsHosts.length} dns.hosts records on both Pi-holes`)
 
-  const ip = await configurationApi.get("pihole/ip")
-  const ip2 = await configurationApi.get("pihole2/ip")
+  const hosts = await savedHosts(configurationApi, ["pihole", "pihole2"])
   const password = await configurationApi.get("pihole/password")
 
   await runPlaybook(
     path.join(__dirname, "..", "src", "dns-records", "index.yml"),
-    [ip, ip2],
+    hosts,
     { dnsHosts },
     undefined,
     { pihole_password: password },

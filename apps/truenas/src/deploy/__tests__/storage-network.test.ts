@@ -9,6 +9,9 @@ const deploy = path.join(__dirname, "..")
 // the storage-verify tests here. storage-guard.test.ts owns the guard.
 const guardTable = path.join(__dirname, "fixtures", "storage_guard_table.txt")
 const guardRecord = path.join(__dirname, "fixtures", "storage_guard_table.json")
+const guardScript = path.join(__dirname, "fixtures", "storage_guard_script.sh")
+// Where the recorded start-up command reads the script.
+const recordedScript = "/mnt/tank/health/storage-guard-3d6013b9d673.sh"
 const guardStartup = path.join(
   __dirname,
   "fixtures",
@@ -79,6 +82,16 @@ const runPlay = (
   const write = (name: string, value: unknown) =>
     fs.writeFileSync(path.join(dir, name), JSON.stringify(value))
   write("interfaces.json", nas.nics)
+  // No test writes under /mnt, so the script and the command that reads it
+  // stand in this run's own folder.
+  const scriptPath = path.join(dir, "storage-guard.sh")
+  fs.copyFileSync(guardScript, scriptPath)
+  fs.writeFileSync(
+    path.join(dir, "startup.json"),
+    fs
+      .readFileSync(guardStartup, "utf8")
+      .replaceAll(recordedScript, scriptPath),
+  )
   // The real midclt prints a boolean Python-style, not as JSON.
   fs.writeFileSync(
     path.join(dir, "pending.json"),
@@ -98,7 +111,7 @@ case "$1" in
   iscsi.portal.query) cat '${dir}/portals.json' ;;
   iscsi.target.query) cat '${dir}/targets.json' ;;
   iscsi.global.sessions) cat '${dir}/sessions.json' ;;
-  initshutdownscript.query) cat '${guardStartup}' ;;
+  initshutdownscript.query) cat '${dir}/startup.json' ;;
   interface.update|interface.commit|interface.checkin) echo "$*" >> '${log}'; echo '{}' ;;
   *) echo "unexpected midclt call: $*" >&2; exit 1 ;;
 esac
@@ -138,6 +151,10 @@ esac
       JSON.stringify({
         observability_host: NODE,
         truenas_iscsi_portal_ip: NAS,
+        health_dir: path.dirname(recordedScript),
+        truenas_storage_guard_script_path: scriptPath,
+        // Resolved on the NAS; this machine's own /mnt plays no part.
+        truenas_storage_guard_directory: "/mnt/tank/health",
         // The stand-ins need no root, and sudo would leave them off the PATH.
         ansible_become: false,
         ...vars,

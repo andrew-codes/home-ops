@@ -56,7 +56,8 @@ describe("canLogin", () => {
         ),
     )
 
-  it("probes read-only with the operator key and trusts no host key", async () => {
+  // Which host key it trusts is in the options its caller gives it, so it may add none of its own.
+  it("probes read-only with the operator key and never turns the host key check off", async () => {
     answer(null)
     await expect(
       canLogin(
@@ -72,10 +73,12 @@ describe("canLogin", () => {
       expect.arrayContaining([
         `IdentityFile=${identityFile}`,
         "BatchMode=yes",
-        "UserKnownHostsFile=/dev/null",
         "dev@10.2.0.181",
         "exit",
       ]),
+    )
+    expect(args.join(" ")).not.toMatch(
+      /KnownHosts|StrictHostKeyChecking=(?!yes )/,
     )
   })
 

@@ -1,11 +1,13 @@
 # windows-dev
 
-A Windows 11 development VM on `pve-next` with the RTX 5080 passed through: 32 cores
-(CPU type `host`), 48 GiB of memory, a 400 GiB SSD-emulated system disk. Windows installs
+A Windows 11 development VM on `pve-next` with the RTX 5080 passed through: 16 cores
+(CPU type `host`), 32 GiB of memory, a 400 GiB SSD-emulated system disk. Windows installs
 itself from the Windows 11 and virtio-win ISOs that are already on the `nas-iso` storage.
 
 **The VM exists and is running** on `pve-next` (VM 30000). It was built with 48 GiB of memory and 16 cores, and
-ran with 32 GiB from 2026-12-14. Its configuration is 48 GiB and 32 cores since 2026-12-22; on `pve-next`,
+ran with 32 GiB from 2026-12-14. The 48 GiB and 32-core declaration made on 2026-12-22 was never applied; the
+running VM still has 32 GiB and 16 cores. The declaration now matches that running size and sets a 32 GiB
+balloon floor; that floor takes effect when `finish-install` applies the declaration. On `pve-next`,
 `qm config 30000 --current` shows what the running VM has, and
 [Changing a setting of the VM](#changing-a-setting-of-the-vm) says how a new value reaches it. The parts that were
 never checked on the real host are listed in [Not verified](#not-verified).
@@ -52,18 +54,18 @@ The split follows what each tool can do:
 
 ## The VM
 
-| Setting           | Value                                                                                                      | Why                                                                                                                                                 |
-| ----------------- | ---------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Machine, firmware | `q35`, OVMF (UEFI) with pre-enrolled keys                                                                  | Windows 11 needs UEFI; the PCIe GPU needs q35.                                                                                                      |
-| TPM               | v2.0 state disk on `local-lvm`                                                                             | Windows 11 needs a TPM. Real, not bypassed.                                                                                                         |
-| CPU, memory       | `host`, 1 socket x 32 cores, 49152 MiB (balloon floor 24576, not effective, see [below](#resizing-memory)) | Type `host` also passes the CPU's virtualization extensions on, which Hyper-V in the guest needs (see [below](#hyper-v-and-nested-virtualization)). |
-| System disk       | 400 GiB on `local-lvm`, `scsi0`, `virtio-scsi-single`, discard, SSD emulation, I/O thread                  |                                                                                                                                                     |
-| Network           | virtio on `vmbr0`                                                                                          | The driver loads from the virtio ISO during setup.                                                                                                  |
-| ISOs              | Windows 11 on `sata0`, virtio-win on `sata1`, autounattend on `sata2`                                      | q35 is AHCI based, with room for all three. Windows setup reads SATA CD drives with its built-in driver.                                            |
-| Boot order        | `scsi0`, then `sata0`                                                                                      | The empty disk is skipped on the first start, so the installer boots (after the key press, see below); afterwards the installed disk wins.          |
-| GPU               | `hostpci0` graphics function and `hostpci1` audio function, both `pcie=1`, `x-vga` off                     | The emulated display stays, so the Proxmox console works during the install.                                                                        |
-| Guest agent       | off while the install media is attached, on after `finish-install` and a reboot in Proxmox                 | The provider waits for an address from the agent, which cannot exist before Windows is in.                                                          |
-| Guard             | `prevent_destroy`                                                                                          | A plan that would destroy 400 GiB of work stops instead.                                                                                            |
+| Setting           | Value                                                                                       | Why                                                                                                                                                 |
+| ----------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Machine, firmware | `q35`, OVMF (UEFI) with pre-enrolled keys                                                   | Windows 11 needs UEFI; the PCIe GPU needs q35.                                                                                                      |
+| TPM               | v2.0 state disk on `local-lvm`                                                              | Windows 11 needs a TPM. Real, not bypassed.                                                                                                         |
+| CPU, memory       | `host`, 1 socket x 16 cores, 32768 MiB (balloon floor 32768, see [below](#resizing-memory)) | Type `host` also passes the CPU's virtualization extensions on, which Hyper-V in the guest needs (see [below](#hyper-v-and-nested-virtualization)). |
+| System disk       | 400 GiB on `local-lvm`, `scsi0`, `virtio-scsi-single`, discard, SSD emulation, I/O thread   |                                                                                                                                                     |
+| Network           | virtio on `vmbr0`                                                                           | The driver loads from the virtio ISO during setup.                                                                                                  |
+| ISOs              | Windows 11 on `sata0`, virtio-win on `sata1`, autounattend on `sata2`                       | q35 is AHCI based, with room for all three. Windows setup reads SATA CD drives with its built-in driver.                                            |
+| Boot order        | `scsi0`, then `sata0`                                                                       | The empty disk is skipped on the first start, so the installer boots (after the key press, see below); afterwards the installed disk wins.          |
+| GPU               | `hostpci0` graphics function and `hostpci1` audio function, both `pcie=1`, `x-vga` off      | The emulated display stays, so the Proxmox console works during the install.                                                                        |
+| Guest agent       | off while the install media is attached, on after `finish-install` and a Proxmox reboot     | `define_connection_info = false` means Terraform does not wait for an address from the agent.                                                       |
+| Guard             | `prevent_destroy`                                                                           | A plan that would destroy 400 GiB of work stops instead.                                                                                            |
 
 The VM id is `30000` ([`scripts/vm.ts`](scripts/vm.ts)), outside the ranges the containers
 (`2<ip>`) and k8s-main (`1<ip>`) use.
@@ -79,8 +81,8 @@ because the provider would otherwise restart the VM to apply a setting, and unsa
 2. Run `OP_VAULT=home-ops yarn nx run windows-dev:finish-install`.
    Do not use `provision` on an installed VM. It builds the autounattend ISO again and adds the install media to the VM's
    settings. If you ran it, `finish-install` takes both back.
-3. A setting that needs a restart, such as the memory, the cores or an ISO, stays pending. The run succeeds and the VM
-   keeps its old value. On `pve-next`, `qm pending 30000` lists what waits.
+3. Changes to `memory`, `cores` or an ISO stay pending until a restart; a change to only `balloon` applies without
+   one. On `pve-next`, `qm pending 30000` lists settings that still wait.
 4. Save open work, then press **Reboot** on the VM in Proxmox, or run `qm reboot 30000` on `pve-next`. A restart from
    inside Windows does not apply a pending setting. If the guest is hung and the reboot times out, run
    `qm stop 30000`, then `qm start 30000`.
@@ -89,63 +91,53 @@ To drop a pending setting, run `qm set 30000 --revert <setting>` on `pve-next` a
 
 ## Resizing memory
 
-Terraform sets `memory = 49152` (48 GiB) and `balloon = 24576` (24 GiB). **Only the 48 GiB maximum is
-real.** The 24 GiB minimum cannot take effect on this VM:
+Terraform sets `memory = 32768` (32 GiB) and `balloon = 32768` (32 GiB). The VM keeps all 32 GiB usable.
 
-- Proxmox treats `balloon` as the floor of automatic memory allocation: with it below `memory`, the host
-  asks the guest's balloon driver to hand pages back when host RAM runs low ([Proxmox VE
-  docs, Memory](https://pve.proxmox.com/pve-docs/chapter-qm.html#qm_memory); the Telmate provider's
-  `balloon` argument sets it).
-- Passing the RTX 5080 through (VFIO) pins all of the guest's memory so the card can DMA into it. QEMU then
-  disables discarding guest RAM (`ram_block_discard_disable` in its VFIO code), and the balloon device
-  skips every request while that is on (`virtio_balloon_inhibited` in `hw/virtio/virtio-balloon.c`).
-  At 48 GiB, before the 2026-12-14 resize, the host measured the VM's resident memory at a constant 48.4 GiB
-  while the guest used 21 GiB on average, which is what pinning looks like.
-- So the guest always holds the full 48 GiB, whatever `balloon` says. It is kept only so the
-  configuration matches what was asked for; no machinery was added around it. If it ever gets in the way,
-  delete the line.
+Proxmox asks the guest balloon driver to hand memory back when the host is under pressure, down to the configured
+`balloon` floor ([Proxmox VE docs, Memory](https://pve.proxmox.com/pve-docs/chapter-qm.html#qm_memory); the Telmate
+provider's `balloon` argument sets it). The RTX 5080 passthrough pins guest RAM for DMA. QEMU skips discarding the
+backing RAM on the host (`ram_block_discard_disable` in its VFIO code), but it does not skip balloon requests:
+Windows gave memory back while under pressure. From Dec 20 to Dec 30, Proxmox requested memory 59% of the time,
+up to 8 GiB and 3.6 GiB on average. Guest free memory fell by the same amount, while the host footprint stayed at
+32.3 GiB. The host gained nothing, so the floor now matches the 32 GiB maximum and Windows keeps all of it.
 
-Why 48 GiB: from 2026-12-14 to 2026-12-22 the VM had 32 GiB, to make room for the firstmate VM, and the guest
-used up to 31.8 GiB of it. It once peaked at 48 GiB (install day), so check the guest before shrinking it again.
+The VM ran with 32 GiB from 2026-12-14. It used up to 31.8 GiB, so the selected 32 GiB size preserves the
+running maximum rather than increasing it to the un-applied 48 GiB declaration from 2026-12-22.
 
 ### Room on `pve-next`
 
-Because the memory is pinned, 48 GiB takes a fixed 16 GiB more of `pve-next` than 32 GiB did. Measured in
-Grafana (the Proxmox metric stream) on 2026-12-22, while the VM still had 32 GiB and 16 cores:
+`pve-next` has 123.5 GiB and 8 GiB of swap. The measurements below are from Grafana on Dec 20 to Dec 30,
+while windows-dev ran with 32 GiB and 16 cores. The host used 98.8 GiB most of the time and 107.6 GiB at its busiest. Its memory target was 80% for the earlier measurements; the target was changed to 85% on Dec 30. In the 42 one-minute readings after the change, used memory stayed above 80% and peaked at 83%, while Proxmox continued giving memory out. firstmate grew from 33.5 GiB to 47.9 GiB of its 48 GiB maximum, and windows-dev reached 32 GiB. At least 21.0 GiB remained available, swap did not grow, and guest memory pressure was 0. These readings show a limit above 83%, not the exact 85%; no memory return at 85% was observed.
 
-- **Memory.** `pve-next` has 123.5 GiB and 8 GiB of swap. It used 98.8 GiB most of the time (80%, the point
-  where Proxmox balloons guests down) and 107.6 GiB at its busiest in four days. With 16 GiB more, that is
-  about 115 GiB most of the time and the whole 123.5 GiB at busy moments, which then lean on swap. Ballooning
-  cannot help: firstmate and k8s-main were already held at their floors, and firstmate's host footprint was
-  41 GiB while ballooned to 24 GiB (38 GiB on average over four days). The firstmate VM's provision check
-  then refuses to run, see its [Memory budget](../firstmate-vm/README.md#memory-budget).
-- **CPU.** `pve-next` has 32 threads, the most vCPUs Proxmox starts one VM with, and firstmate already
-  has 32. Its CPU sensors show two core dies, which fits 16 cores with two threads each. All guests together
-  have 85 vCPUs, up from 69. The host averaged 26% CPU over the week before, 78% at the 95th percentile, with
-  peaks at 100%. When windows-dev and firstmate are both busy they share the threads, and windows-dev gets
-  twice firstmate's share (firstmate's CPU `units` are 50, half the default).
+The windows-dev guest's memory stayed pinned at about 32.3 GiB on the host even while Proxmox requested up to
+8 GiB from Windows. That request only reduced guest free memory; it did not give memory back to `pve-next`.
+Keeping the configured maximum at 32 GiB avoids taking another 16 GiB from the host without giving firstmate
+more room through ballooning.
 
-The running VM was resized from 48 GiB to 32 GiB on 2026-12-14. For another size or core count, 48 GiB and 32
-cores again included:
+The ten-day CPU data did not show a reason to cut Windows below its 16 running cores: it used about three
+threads on average. When firstmate and windows-dev were both busy, their guest CPU pressure averaged 19% and 9%;
+firstmate alone was the larger source of pressure. Its separate CPU change is scheduled after k8s-main moves
+from `pve-next`.
 
-1. **Pre-flight.** In the guest, check what it really uses now and over the last days, and that nothing
-   running needs more than the new size (Task Manager, Performance, Memory; or over SSH
+The running VM has 32 GiB and 16 cores. To change its size later:
+
+1. **Pre-flight.** In Windows, check memory use over several days (Task Manager, Performance, Memory; or over SSH
    `Get-CimInstance Win32_OperatingSystem | % { [math]::Round(($_.TotalVisibleMemorySize - $_.FreePhysicalMemory)/1MB,1) }`
-   for GiB in use). Save open work, and stop Hyper-V guests and WSL (`wsl --shutdown`). On `pve-next`:
-   `qm config 30000 --current | grep -E '^(memory|balloon|cores|hostpci)'` (the running `memory`, `balloon` and
-   `cores`, and two `hostpci` lines) and `free -g`. Note the `memory`, `balloon` and `cores` values for step 4.
-   If the new size is larger, check that the host has the difference free.
-2. **Resize.** Set `memory` and `balloon` (in MiB) and `cores` in `provision.tf`, and follow
-   [Changing a setting of the VM](#changing-a-setting-of-the-vm). The OVMF start with the card attached is slow, so
-   wait for the guest agent after the **Reboot** (`qm agent 30000 ping`).
-3. **Verify.** `qm config 30000 --current | grep -E '^(memory|balloon|cores)'` shows the new values (without
-   `--current` it also shows pending ones as if they applied); `free -g` on the host shows the difference; in the
-   guest `Get-CimInstance Win32_ComputerSystem | % TotalPhysicalMemory` is about the new size,
+   for GiB in use). Save open work and stop Hyper-V guests and WSL (`wsl --shutdown`). On `pve-next`, inspect
+   `qm config 30000 --current | grep -E '^(memory|balloon|cores|hostpci)'` and `free -g`; record the running
+   `memory`, `balloon` and `cores` values for step 4. If the new maximum is larger, check that the host has the
+   difference free.
+2. **Apply.** Set `memory`, `balloon` and `cores` in `provision.tf` (memory values in MiB), then follow
+   [Changing a setting of the VM](#changing-a-setting-of-the-vm) for its update-only plan, apply and restart rules.
+3. **Verify.** If a setting needs a restart, wait for the guest agent (`qm agent 30000 ping`) after the slow OVMF
+   start with the card. Then `qm config 30000 --current | grep -E '^(memory|balloon|cores)'` shows running values;
+   a pending setting waits for the restart described in [Changing a setting of the VM](#changing-a-setting-of-the-vm).
+   In the guest, `Get-CimInstance Win32_ComputerSystem | % TotalPhysicalMemory` is about the new size,
    `Get-CimInstance Win32_ComputerSystem | % NumberOfLogicalProcessors` is the new core count,
    `Get-PnpDevice -Class Display` lists the NVIDIA card, and Remote Desktop and `ssh` work.
-4. **Roll back.** Before the **Reboot**, while the new values are only pending, run
-   `qm set 30000 --revert memory,balloon,cores` on `pve-next` and put the values from step 1 back in `provision.tf`.
-   Nothing needs applying then. After the **Reboot**, do step 2 again with the values from step 1.
+4. **Roll back.** Restore the running `memory`, `balloon` and `cores` values noted in step 1 in `provision.tf`, then
+   follow [Changing a setting of the VM](#changing-a-setting-of-the-vm) to apply them. A changed balloon floor takes
+   effect at once; follow the linked restart instructions if memory or cores changed.
 
 ## The unattended install
 
@@ -253,12 +245,12 @@ and unpacks the pinned vendor ZIP. The fallback adds its install directory to th
 not to a shell profile. Deploy runs `op --version` and reports PASS or FAIL.
 
 For only this install and version check, run `OP_VAULT=home-ops yarn nx run windows-dev:deploy-op`
-from Andrew's MacBook Pro with approval. It requires direct SSH and an already verified server key in
-`~/.ssh/known_hosts`. It refuses configured proxies. It does not change SSH trust or setup, or restart Windows.
+from Andrew's MacBook Pro with approval. It requires direct SSH and the guest's saved
+[host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes). It refuses configured proxies. It does not change SSH trust or setup, or restart Windows.
 It does not install the app, configure a 1Password account, or allow windows-dev to run live Home Ops commands.
 
 In a [reviewed job](../../scripts/bin/home-ops-jobs.md) on firstmate, this target and the others that log in to the guest
-over SSH check the host key the job was given, not `~/.ssh/known_hosts`, and never set up or repair SSH.
+over SSH check the host key the job was given, and never set up or repair SSH.
 
 ## C++ tools
 
@@ -396,7 +388,7 @@ To run `verify` alone later, run the same lines without the `deploy-trim` one.
 `deploy-trim` prints what each setting was, and Windows' last boot time before and after the change: the two times
 match when nothing restarted it. Keep the output of the first run, which [Undoing it](#undoing-it) needs.
 
-Both need an SSH server that already works and a host key already in `~/.ssh/known_hosts`, and neither restarts
+Both need an SSH server that already works and the guest's saved host key, and neither restarts
 Windows. `verify` changes nothing, and fails naming what can still send trims.
 
 ### Running one planned trim by hand
@@ -618,16 +610,18 @@ run `unset OP_SERVICE_ACCOUNT_TOKEN` first.
 5. `OP_VAULT=home-ops yarn nx run windows-dev:finish-install` takes the ISOs out of the VM's settings,
    turns the guest agent on there and deletes the autounattend ISO.
 6. Press **Reboot** on the VM in Proxmox. `finish-install` does not restart the VM. Until this reboot the
-   ISOs stay attached and the guest agent does not answer.
+   ISOs stay attached and the guest agent does not answer. `finish-install` waits for it, then reads the guest's SSH
+   [host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) through the node and saves it.
 7. Reserve an address for the VM, put it in `windows-dev/ip`, and run
    `OP_VAULT=home-ops yarn nx run windows-dev:deploy`.
 
 `deploy` makes sure SSH is up itself. It first probes a login with the `windows-dev/public` key
-(read-only: it runs `exit`, trusts no host key). When that works, nothing else happens and the guest
-is not touched. When it does not (no SSH server, a first logon that did not finish, a missing key),
+(read-only: it runs `exit`). When that works, nothing else happens and the guest
+is not touched. A guest that presents another host key than the saved one stops `deploy` there. When the
+login does not work (no SSH server, a first logon that did not finish, a missing key),
 `deploy` runs the same idempotent step as `yarn nx run windows-dev:enable-ssh` on `pve-next` through the
-guest agent. It waits up to 5 minutes for the agent, up to 15 minutes for the setup script to end and
-then up to 2 minutes for port 22, and fails with an error naming the guest log if a wait runs out. Only
+guest agent, which also saves the key a new SSH server made. It waits up to 5 minutes for the agent, up to
+15 minutes for the setup script to end and then up to 2 minutes for port 22, and fails with an error naming the guest log if a wait runs out. Only
 then does it run the play. SSH never uses the password.
 
 ### What `deploy` sets up
@@ -849,8 +843,9 @@ run on windows-dev or its host:
 - **[Trim](#trim).** The steps, `deploy-trim`, `verify` and the trim by hand have run only against stand-ins. Also
   not tried: whether `Optimize-Volume -ReTrim` sends anything while delete notifications are off, which is why the
   trim by hand turns them on around it.
-- **48 GiB and 32 cores.** Set in `provision.tf` on 2026-12-22. Nobody has recorded applying them with
-  `finish-install` and a **Reboot**, or Windows and the card starting with 32 cores.
+- **32 GiB and 16 cores with a 32 GiB balloon floor.** Declared in `provision.tf` after the 2026-12-30 decision.
+  Nobody has recorded applying the floor change with `finish-install` or confirmed in Grafana that Windows gives no
+  memory back.
 - **`provision` and `finish-install` as they are now.** Both last ran on Dec 11, 2026. Added since then: the
   check that the host offers nested virtualization, the stop when the shared state does not hold the VM, and an
   apply that leaves the running VM alone.

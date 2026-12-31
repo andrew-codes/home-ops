@@ -14,6 +14,11 @@
     },
     "test": {
       "executor": "nx:run-commands",
+      "inputs": [
+        "default",
+        "^default",
+        "{workspaceRoot}/scripts/bin/home-ops-jobs.json"
+      ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {
         "command": "jest",

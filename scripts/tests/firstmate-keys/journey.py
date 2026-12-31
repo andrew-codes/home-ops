@@ -1,4 +1,5 @@
-"""The rehearsal of scripts/bin/set-up-firstmate-keys: what it is meant to do, run against stand-ins.
+"""The rehearsals of scripts/bin/set-up-firstmate-keys and scripts/bin/save-host-key: what each is meant to do, run
+against stand-ins.
 
 One container per machine, on a network with no route off it. `mac` is Andrew's computer; `firstmate`
 holds the one address the installed keys may be used from.
@@ -50,6 +51,7 @@ failures = []
 DATASET = 'fast/.truenas_containers/containers/pihole2'
 ROOTFS = '/mnt/.truenas_containers/fast/containers/pihole2'
 HOST_KEY = '/etc/ssh/ssh_host_ed25519_key.pub'
+SSHD_LOG = '/var/log/sshd.log'
 
 
 def docker(*words, data=None, check=True):
@@ -148,7 +150,7 @@ def start_sshd(host):
         write(host, '/programdata/ssh/sshd_config', '# no shared file' if host == 'gaming-pc' else match)
         sh(host, 'mkdir -p /users/Public; cp /etc/ssh/ssh_host_ed25519_key.pub /programdata/ssh/; '
                  'printf "export ProgramData=/programdata PUBLIC=/users/Public\\n" > /etc/stand-in-env')
-    sh(host, '/usr/sbin/sshd')
+    sh(host, f'/usr/sbin/sshd -E {SSHD_LOG}')
 
 
 def stop_sshd(host):
@@ -381,7 +383,8 @@ def storage_login():
            held.splitlines() == [wanted], held)
     owners = read_command('k8s-main', f'stat -c %U {agent} {os.path.dirname(agent)}').split()
     expect('the account cannot change what its key runs', owners == ['root', 'root'], owners)
-    expect('its host key is saved', field(STORAGE_ITEM, 'host-key') == public_key('k8s-main', HOST_KEY))
+    expect("its host key is k8s-main's, which is saved once",
+           field(ITEMS['k8s-main'], 'host-key') == public_key('k8s-main', HOST_KEY) and field(STORAGE_ITEM, 'host-key') is None)
 
 
 def rehearse():
@@ -425,9 +428,11 @@ def rehearse():
     expect('ten SSH keys are saved, none for firstmate and none for a machine that is off',
            sorted(i['title'] for i in keys) == sorted(set(ITEMS.values()) - off | {STORAGE_ITEM}) and len(keys) == 10,
            titles)
-    expect('each key that can be read has its host key',
-           field('proxmox-firstmate-ssh', 'host-key-pve-next') == public_key('pve-next', '/etc/ssh/ssh_host_ed25519_key.pub')
-           and field('proxmox-firstmate-ssh', 'host-key-pve-node-2') == public_key('pve-node-2', '/etc/ssh/ssh_host_ed25519_key.pub')
+    expect("a host key its machine's own item holds is not saved a second time",
+           field('pve-next', 'ssh-host-key') == public_key('pve-next', HOST_KEY)
+           and field('proxmox-firstmate-ssh', 'host-key-pve-next') is None)
+    expect('each other key that can be read has its host key',
+           field('proxmox-firstmate-ssh', 'host-key-pve-node-2') == public_key('pve-node-2', '/etc/ssh/ssh_host_ed25519_key.pub')
            and field('windows-dev-firstmate-ssh', 'host-key') == public_key('windows-dev', '/etc/ssh/ssh_host_ed25519_key.pub')
            and field('windows-ci-firstmate-ssh', 'host-key') == public_key('windows-ci', '/etc/ssh/ssh_host_ed25519_key.pub')
            and field('pbs', 'ssh-host-key') == public_key('pbs', '/etc/ssh/ssh_host_ed25519_key.pub'))
@@ -836,18 +841,36 @@ def node_off():
            code == 0 and installed('pve-next') and installed('pve-node-2'), output)
 
 
-def pbs_deploy():
-    """The backup server's deploy as Andrew runs it, on a copy of the repository whose play only says who signed in."""
-    print('\n=== the PBS deploy from this computer, by key ===')
+def copy_repository():
+    """The repository as it stands, in /work on Andrew's computer, with its packages installed."""
     with tempfile.TemporaryDirectory() as folder:
         tree = f'{folder}/tree/'
         subprocess.run(['git', '-C', REPOSITORY, 'checkout-index', '--all', f'--prefix={tree}'], check=True)
-        # The changed folders as they stand, beside what git has staged.
-        listed = subprocess.run(['git', '-C', REPOSITORY, 'ls-files', '-z', '--cached', '--others', '--exclude-standard',
-                                 '--', 'resources/pbs', 'packages/ssh-public-keys'], capture_output=True, check=True).stdout
-        subprocess.run(['xargs', '-0', 'cp', '-P', '--remove-destination', '--parents', '-t', tree], input=listed, cwd=REPOSITORY, check=True)
+        # What is changed or new, over what git has staged.
+        listed = subprocess.run(['git', '-C', REPOSITORY, 'ls-files', '-z', '--modified', '--others', '--exclude-standard'],
+                                capture_output=True, check=True).stdout.split(b'\0')
+        held = [path for path in listed if path and os.path.lexists(os.path.join(REPOSITORY.encode(), path))]
+        subprocess.run(['xargs', '-0', '-r', 'cp', '-P', '--remove-destination', '--parents', '-t', tree],
+                       input=b'\0'.join(held), cwd=REPOSITORY, check=True)
         sh('mac', 'mkdir /work')
         subprocess.run(['docker', 'cp', f'{tree}.', f'{name("mac")}:/work'], check=True, capture_output=True)
+    done = sh('mac', '''cd /work && git init -q . && export HOME=/root PATH=/usr/local/bin:/usr/bin:/bin
+node .yarn/releases/yarn-*.cjs install --immutable --immutable-cache --mode=skip-build >/tmp/install.log 2>&1 || { cat /tmp/install.log; exit 1; }''',
+              check=False)
+    expect('the packages install', done.returncode == 0, done.stdout + done.stderr)
+
+
+def nx(target):
+    """An Nx target as Andrew runs it on his computer, as (exit status, output)."""
+    done = sh('mac', f'''cd /work && export OP_VAULT=home-ops HOME=/root PATH=/stand-ins/op:/usr/local/bin:/usr/bin:/bin NX_DAEMON=false NX_TUI=false
+node .yarn/releases/yarn-*.cjs nx run {target} --output-style=stream''', check=False)
+    return done.returncode, done.stdout + done.stderr
+
+
+def pbs_deploy():
+    """The backup server's deploy as Andrew runs it, on a copy of the repository whose play only says who signed in."""
+    print('\n=== the PBS deploy from this computer, by key ===')
+    copy_repository()
     write('mac', '/work/resources/pbs/scripts/deploy.yml', '''- hosts: all
   gather_facts: false
   tasks:
@@ -856,11 +879,9 @@ def pbs_deploy():
     - ansible.builtin.copy:
         content: "{{ who.stdout }} {{ pbs_backup_username }}"
         dest: /tmp/pbs-probe''')
-    done = sh('mac', '''cd /work && git init -q . && export OP_VAULT=home-ops HOME=/root PATH=/stand-ins/op:/usr/local/bin:/usr/bin:/bin NX_DAEMON=false NX_TUI=false
-node .yarn/releases/yarn-*.cjs install --immutable --immutable-cache --mode=skip-build >/tmp/install.log 2>&1 || { cat /tmp/install.log; exit 1; }
-node .yarn/releases/yarn-*.cjs nx run pbs:deploy --output-style=stream''', check=False)
+    code, output = nx('pbs:deploy')
     expect("pbs:deploy signs in with this computer's key and runs its play",
-           done.returncode == 0 and read('pbs', '/tmp/pbs-probe') == 'pbsadmin backup-user', done.stdout + done.stderr)
+           code == 0 and read('pbs', '/tmp/pbs-probe') == 'pbsadmin backup-user', output)
 
 
 def job_checks():
@@ -894,7 +915,9 @@ cd /fixture/repo && git init -q . && git add -A && git -c user.name=test -c user
   --receipt /tmp/{job}.receipt --output /tmp/{job}.output; echo "exit $?"; cat /tmp/{job}.receipt /tmp/{job}.output''',
                   check=False)
         machine = job.split(':')[0]
-        expect(f'{job} signs in', 'exit 0' in done.stdout and f'PASS  {machine}' in done.stdout,
+        fingerprint = sh(machine, f'ssh-keygen -lf {HOST_KEY}').stdout.split()[1]
+        expect(f'{job} signs in and names the host key the machine holds',
+               'exit 0' in done.stdout and f'PASS  {machine}' in done.stdout and fingerprint in done.stdout,
                done.stdout + done.stderr)
     expect('the checks change nothing on any machine', key_files() == files)
     # The key installed here works from this address alone and the deploy stays Andrew's own command.
@@ -902,18 +925,29 @@ cd /fixture/repo && git init -q . && git add -A && git -c user.name=test -c user
   scripts/bin/with-home-ops-secrets --revision "$(git rev-parse HEAD)" --job pbs:deploy --input 0 \\
   --receipt /tmp/deploy.receipt; echo "exit $?"; cat /tmp/deploy.receipt''', check=False)
     expect('firstmate refuses to run the PBS deploy', 'STAGE=NOT_ON_FIRSTMATE' in done.stdout, done.stdout + done.stderr)
-    # The host key is pinned: a machine that presents another one is not signed in to.
-    stored = json.loads(read('firstmate', '/tmp/vault.json'))
-    other = public_key('pihole2', '/etc/ssh/ssh_host_ed25519_key.pub')
-    for item in stored['home-ops']:
-        if item['title'] == ITEMS['mac-mini']:
-            next(f for f in item['fields'] if f['label'] == 'host-key')['value'] = other
-    write('firstmate', '/tmp/vault.json', json.dumps(stored), '600')
-    done = sh('firstmate', '''cd /fixture/repo && env -i HOME=/root PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable \\
-  scripts/bin/with-home-ops-secrets --revision "$(git rev-parse HEAD)" --job mac-mini:ssh-check \\
-  --receipt /tmp/pinned.receipt --output /tmp/pinned.output; echo "exit $?"; cat /tmp/pinned.output''', check=False)
-    expect('a check refuses a machine that presents another host key',
-           'exit 0' not in done.stdout and 'FAIL  mac-mini' in done.stdout, done.stdout + done.stderr)
+    # The host key is pinned: a machine that presents another one is not signed in to. After a rebuild the new key is in
+    # the machine's own item, and the copy beside firstmate's login key still holds the old one.
+    other, own = public_key('pihole2', HOST_KEY), public_key('k8s-main', HOST_KEY)
+    for case, (machine, held, passes, what) in enumerate((
+            ('mac-mini', {ITEMS['mac-mini']: ('host-key', other)}, False, 'a machine that presents another host key is refused'),
+            ('k8s-main', {'k8s': ('ssh-host-key', own), ITEMS['k8s-main']: ('host-key', other)}, True,
+             'the key a rebuild saved is the one a job checks'),
+            ('k8s-main', {'k8s': ('ssh-host-key', other), ITEMS['k8s-main']: ('host-key', own)}, False,
+             'the key from before the rebuild is trusted no more'))):
+        stored = json.loads(json.dumps(copied))
+        for item in stored['home-ops']:
+            if item['title'] in held:
+                label, value = held[item['title']]
+                item['fields'] = [f for f in item['fields'] if f['label'] != label]
+                item['fields'].append({'id': label, 'label': label, 'type': 'STRING', 'value': value})
+        write('firstmate', '/tmp/vault.json', json.dumps(stored), '600')
+        done = sh('firstmate', f'''cd /fixture/repo && env -i HOME=/root PATH=/usr/bin:/bin OP_SERVICE_ACCOUNT_TOKEN=disposable \\
+  scripts/bin/with-home-ops-secrets --revision "$(git rev-parse HEAD)" --job {machine}:ssh-check \\
+  --receipt /tmp/pinned-{case}.receipt --output /tmp/pinned-{case}.output; echo "exit $?"
+cat /tmp/pinned-{case}.output''', check=False)
+        expect(what, ('exit 0' in done.stdout) == passes and f"{'PASS' if passes else 'FAIL'}  {machine}" in done.stdout,
+               done.stdout + done.stderr)
+
 
 def options():
     """What the installed keys allow, asked of real sshd from firstmate's address and from another."""
@@ -956,10 +990,177 @@ def options():
            ran.returncode == 0 and ran.stdout.count('SUCCESS') == 3, ran.stdout + ran.stderr)
 
 
+def new_host_key(host):
+    """What a rebuild leaves: another host key. Returns it."""
+    sh(host, "kill \"$(cat /run/sshd.pid)\"; rm /etc/ssh/ssh_host_ed25519_key*; "
+             "ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key; "
+             "[ ! -d /programdata/ssh ] || cp /etc/ssh/ssh_host_ed25519_key.pub /programdata/ssh/; "
+             'sleep 1; /usr/sbin/sshd')
+    return public_key(host, HOST_KEY)
+
+
+SAVE = ['docker', 'exec', '-i', '-e', 'HOME=/root', '-e', 'OP_SERVICE_ACCOUNT_TOKEN=a-job-token',
+        '-e', 'PATH=/stand-ins/bin:/usr/local/bin:/usr/bin:/bin']
+
+
+def save(*words, typed=''):
+    done = subprocess.run([*SAVE, name('mac'), '/repo/scripts/bin/save-host-key', *words], input=typed,
+                          capture_output=True, text=True)
+    output = done.stdout + done.stderr
+    print(output)
+    return done.returncode, output
+
+
+def rehearse_saving():
+    guests = prepare()
+    place_guests(guests)
+    old = {host: public_key(host, HOST_KEY) for host in ('k8s-main', 'gaming-pc')}
+    stored = json.loads(read('mac', '/tmp/vault.json'))
+    stored['home-ops'].append({'id': 'seedkey', 'title': 'k8s-main-firstmate-ssh', 'category': 'SSH_KEY', 'fields': [
+        {'id': 'host-key', 'label': 'host-key', 'type': 'STRING', 'value': old['k8s-main']}]})
+    write('mac', '/tmp/vault.json', json.dumps(stored))
+
+    print('\n=== a guest was rebuilt ===')
+    before = vault()
+    code, output = save('k8s-main')
+    expect('a guest that was not rebuilt changes nothing', code == 0 and 'already holds' in output and vault() == before, output)
+    new = new_host_key('k8s-main')
+    code, output = save('k8s-main')
+    expect("a rebuilt guest's key is read through its node and saved without a question",
+           code == 0 and new != old['k8s-main'] and field('k8s', 'ssh-host-key') == new and 'Type yes' not in output, output)
+    expect('the copy beside the SSH key is left as it was',
+           field('k8s-main-firstmate-ssh', 'host-key') == old['k8s-main'], output)
+
+    print('\n=== a guest still starts ===')
+    guests['pve-next']['30000']['status'] = 'stopped'
+    place_guests(guests)
+    waiting = subprocess.Popen([*SAVE, name('mac'), '/repo/scripts/bin/save-host-key', 'windows-dev', '--wait', '120'],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    said = waiting.stdout.readline()
+    guests['pve-next']['30000']['status'] = 'running'
+    place_guests(guests)
+    said += waiting.communicate(timeout=120)[0]
+    print(said)
+    expect('the command waits for it', waiting.returncode == 0 and 'Waiting up to 120 seconds' in said
+           and field('windows-dev', 'ssh-host-key') == public_key('windows-dev', HOST_KEY), said)
+
+    print('\n=== Pi-hole 2 was rebuilt ===')
+    before = vault()
+    code, output = save('pihole2')
+    expect('a key this computer has learned for the NAS is not trusted',
+           code == 1 and 'scripts/bin/save-host-key truenas' in output and vault() == before, output)
+    code, output = save('truenas', typed='yes\n')
+    expect("the NAS's own key is saved once it was compared", code == 0, output)
+    new, before = rebuild_pihole(), vault()
+    code, output = save('pihole2')
+    expect("a key the container's own files do not hold is not saved", code == 1 and 'NOT SAVED' in output and vault() == before, output)
+    container_holds(new)
+    code, output = save('pihole2')
+    expect("the container's own key is saved", code == 0 and field('pihole2', 'ssh-host-key') == new, output)
+
+    print('\n=== a machine nothing else vouches for ===')
+    new, before = new_host_key('gaming-pc'), vault()
+    sh('mac', 'rm /tmp/tools.log')
+    prints = [read_command('mac', f"echo '{key}' | /usr/bin/ssh-keygen -lf -").split()[1] for key in (new,)]
+    for typed, what in (('no\n', 'a no'), ('', 'no terminal to answer at'), ('\n', 'an empty answer')):
+        code, output = save('gaming-pc', typed=typed)
+        expect(f'its key is shown, and {what} saves nothing',
+               code == 1 and prints[0] in output and 'ssh-keygen -lf %ProgramData%' in output and vault() == before, output)
+    asked = [line for line in read('mac', '/tmp/tools.log').splitlines()
+             if line.startswith('ssh ') and ' -G ' not in f'{line} ' and f" {address['gaming-pc']} exit" in line]
+    expect('nothing is offered to it', len(asked) == 3 and all('PubkeyAuthentication=no' in line for line in asked), asked)
+    code, output = save('gaming-pc', typed='yes\n')
+    expect('a yes saves it', code == 0 and field('gaming-pc', 'ssh-host-key') == new, output)
+
+    print('\n=== a Proxmox node was rebuilt ===')
+    new, before = new_host_key('pve-next'), vault()
+    code, output = save('k8s-main')
+    expect('a node with another key than its saved one is not asked for the key of its guest',
+           code == 1 and 'did not present the host key saved for it' in output and vault() == before, output)
+    code, output = save('pve-next', typed='yes\n')
+    expect("the node's key is saved once it was compared", code == 0 and field('pve-next', 'ssh-host-key') == new, output)
+    code, output = save('k8s-main')
+    expect('its guests can be read again', code == 0 and 'already holds' in output, output)
+    rebuilt_exit_node(guests)
+    expect('1Password is asked without the job token', '"token": true' not in read('mac', '/tmp/op.log'))
+
+
+def add_fields(title, **fields):
+    stored = json.loads(read('mac', '/tmp/vault.json'))
+    item = next((item for item in stored['home-ops'] if item['title'] == title), None)
+    if not item:
+        item = {'id': 'seed' + title.replace('-', ''), 'title': title, 'category': 'SECURE_NOTE', 'fields': []}
+        stored['home-ops'].append(item)
+    for label, value in fields.items():
+        label = label.replace('_', '-')
+        item['fields'] = [f for f in item['fields'] if f['label'] != label]
+        item['fields'].append({'id': label, 'label': label, 'type': 'STRING', 'value': value})
+    write('mac', '/tmp/vault.json', json.dumps(stored))
+
+
+def rebuilt_exit_node(guests):
+    """The exit node's own provision and deploy, whose plays only say where they ran. The other node holds another guest
+    under the same number, and answers under its own saved key as well as the one that is checked."""
+    print('\n=== a rebuild, from the provision to the next deploy ===')
+    vmid = ''.join(address['tailscale'].split('.')[1:])
+    guests['pve-next'][vmid] = {'host': address['tailscale'], 'status': 'running', 'tool': 'pct'}
+    guests['pve-node-2'][vmid] = {'host': address['k8s-main'], 'status': 'running', 'tool': 'pct'}
+    place_guests(guests)
+    channels = {node: read(node, '/etc/stand-in/channel.pub') for node in ('pve-next', 'pve-node-2')}
+    write('tailscale', '/etc/agent-channel.pub', channels['pve-next'])
+    write('k8s-main', '/etc/agent-channel.pub', '\n'.join(channels.values()))
+    add_fields('pve-node-2', ssh_host_key=public_key('pve-node-2', HOST_KEY))
+    connections = lambda: read('pve-node-2', SSHD_LOG).count('Connection from')
+    old = public_key('tailscale', HOST_KEY)
+    agent = read('mac', '/root/agent_key.pub').strip()
+    add_fields('tailscale', ip=address['tailscale'], ssh_host_key=old, auth_key='stand-in-key', subnet_routes='192.0.2.0/24')
+    add_fields('pve-next', password='stand-in-password')
+    for title, fields in (('proxmox-ssh-key', {'public': agent}),
+                          ('dev-ssh-key', {'public': agent}), ('pihole', {'ip': '192.0.2.3'}),
+                          ('terraform-state', {'bucket': 'stand-in-states', 'key-id': 'stand-in-id', 'application-key': 'stand-in-key',
+                                               's3-url': 'https://s3.us-west-004.backblazeb2.com'})):
+        add_fields(title, **fields)
+    copy_repository()
+    write('mac', '/stand-ins/op/terraform', '#!/bin/sh', '755')
+    probe = '''- hosts: all
+  remote_user: root
+  gather_facts: false
+  tasks:
+    - ansible.builtin.shell: echo {} >> /tmp/probe'''
+    for play in ('provision/provision', 'deployment/index', 'observability/index'):
+        write('mac', f'/work/apps/tailscale/src/{play}.yml', probe.format(play.split('/')[0]))
+    ran = lambda host: read(host, '/tmp/probe').split()
+    code, output = nx('tailscale:deploy-observability')
+    expect('the deploy signs in to the machine it knows', code == 0 and ran('tailscale') == ['observability'], output)
+    new = new_host_key('tailscale')
+    code, output = nx('tailscale:deploy-observability')
+    expect('after the rebuild it signs in no more, and says which command saves the new key',
+           code != 0 and len(ran('tailscale')) == 1 and 'scripts/bin/save-host-key tailscale' in output, output)
+    earlier = connections()
+    code, output = nx('tailscale:provision')
+    expect("the provision saves the new key, read on the host it made the container on, and its deploy goes on",
+           code == 0 and new != old and field('tailscale', 'ssh-host-key') == new and ran('pve-next') == ['provision']
+           and ran('tailscale') == ['observability', 'deployment', 'observability'], output)
+    expect('the provision asks no other node', connections() == earlier, read('pve-node-2', SSHD_LOG))
+    code, output = nx('tailscale:deploy-observability')
+    expect('the next deploy signs in', code == 0 and len(ran('tailscale')) == 4, output)
+    code, output = save('tailscale')
+    expect('with no node named, the command asks the other node too, so its log would have shown it',
+           code == 0 and connections() > earlier, output)
+
+    print('\n=== the named node does not answer ===')
+    stop_sshd('pve-next')
+    before, earlier = vault(), connections()
+    code, output = save('tailscale', '--through', 'pve-next')
+    expect("nothing is saved, though the other node has a guest under that number",
+           code == 1 and 'NOT SAVED' in output and vault() == before and connections() == earlier, output)
+
+
 started = time.monotonic()
-rehearse()
+WHAT = sys.argv[3]
+{'set-up-firstmate-keys': rehearse, 'save-host-key': rehearse_saving}[WHAT]()
 print(f'\nrehearsal took {(time.monotonic() - started) / 60:.1f} minutes')
 if failures:
     print('failed: ' + '; '.join(failures))
     sys.exit(1)
-print('set-up-firstmate-keys: all checks passed')
+print(f'{WHAT}: all checks passed')

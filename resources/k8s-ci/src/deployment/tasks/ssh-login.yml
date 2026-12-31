@@ -1,0 +1,46 @@
+---
+# Waits for the machine to come back, and ends at once when it presents another host key than the
+# trusted one, or has none of the trusted one's type: no wait makes that key right.
+- name: Wait for the machine to answer over SSH
+  vars:
+    host_key_refused: Host key verification failed|no matching host key type found
+  block:
+    - name: Note when the wait ends
+      ansible.builtin.set_fact:
+        connection_deadline: "{{ now().timestamp() + connection_wait_seconds | int }}"
+
+    # One attempt and its pause for each try. Tries closer together can make the network of this
+    # machine drop every new connection for minutes.
+    # Not pipelined: Ansible would send its module while ssh still connects. When ssh has refused the
+    # key and is not quite gone, Ansible then reports a broken pipe without ssh's reason, and the
+    # refusal would pass for an outage. ssh's messages stay in Ansible's answer here, since the wait
+    # reads them there after each attempt, and not in the play's file.
+    - name: Wait for an SSH login
+      ansible.builtin.wait_for_connection:
+        timeout: 1
+        sleep: 5
+      vars:
+        ansible_pipelining: false
+        ansible_ssh_extra_args: -o LogLevel=INFO
+      register: ssh_login
+      until: >-
+        ssh_login is succeeded or ssh_login.msg is search(host_key_refused)
+        or now().timestamp() > connection_deadline | float
+      retries: "{{ connection_wait_seconds }}"
+      delay: 0
+  rescue:
+    - name: Stop when the host key is not the trusted one
+      ansible.builtin.fail:
+        msg: >-
+          ssh refused the CI machine's host key
+          {{ ssh_login.msg | regex_search('SHA256:[A-Za-z0-9+/]+') | default('', true) }}:
+          {{ known_hosts_file }} trusts another one, or none, for {{ inventory_hostname }}.
+          Nothing was sent to it. If the machine was rebuilt, `yarn nx run resource-k8s-ci:provision`
+          records its new key. Otherwise another machine may be answering at that address.
+      when: ssh_login.msg is search(host_key_refused)
+
+    - name: Stop when the machine does not answer in time
+      ansible.builtin.fail:
+        msg: >-
+          The CI machine did not answer over SSH within {{ connection_wait_seconds }} seconds.
+          Nothing was changed. Run the deploy again when it answers.

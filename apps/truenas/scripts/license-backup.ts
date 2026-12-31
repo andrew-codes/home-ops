@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { savedHost } from "@ha/ssh-public-keys"
 import path from "path"
 
 type LicenseBackupOptions = { mode?: string }
@@ -25,7 +26,7 @@ const run = async (
   }
   logger.info(`TrueNAS license database backup, mode ${mode}`)
 
-  const truenasIp = await configurationApi.get("truenas/ip")
+  const truenas = await savedHost(configurationApi, "truenas")
   const truenasUsername = await configurationApi.get("truenas/username")
   const observabilityHost = await configurationApi.get("k8s/ip")
   const playbook = path.join(
@@ -35,7 +36,7 @@ const run = async (
     "deploy",
     "license-backup.yml",
   )
-  await runPlaybook(playbook, [truenasIp], {
+  await runPlaybook(playbook, [truenas], {
     ansible_user: truenasUsername,
     observability_host: observabilityHost,
     truenas_license_backup_apply: mode === "apply",

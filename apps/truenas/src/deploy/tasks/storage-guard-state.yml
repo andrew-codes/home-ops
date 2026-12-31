@@ -1,7 +1,7 @@
 ---
-# Reads the guard's table and start-up command and says whose each one is. Writes
-# nothing, and fails on nothing, so the caller decides what an unreadable state
-# means. Needs storage-guard-desired.yml first.
+# Reads the guard's table, start-up script and start-up command and says whose
+# each one is. Writes nothing, and fails on nothing, so the caller decides what an
+# unreadable state means. Needs storage-guard-desired.yml first.
 - name: List the nftables tables
   ansible.builtin.command: nft list tables
   register: truenas_storage_guard_tables
@@ -39,11 +39,35 @@
   failed_when: false
   check_mode: false
 
+- name: Look at the start-up script
+  ansible.builtin.stat:
+    path: "{{ truenas_storage_guard_script_path }}"
+    follow: false
+    get_checksum: false
+  register: truenas_storage_guard_script_stat
+  become: true
+  failed_when: false
+  check_mode: false
+  when: truenas_storage_guard_directory | length > 0
+
+- name: Read the start-up script
+  ansible.builtin.slurp:
+    src: "{{ truenas_storage_guard_script_path }}"
+  register: truenas_storage_guard_script_read
+  become: true
+  failed_when: false
+  check_mode: false
+  when: truenas_storage_guard_script_stat.stat.isreg | default(false)
+
+- name: Read the script text
+  ansible.builtin.set_fact:
+    truenas_storage_guard_script_found: "{{ truenas_storage_guard_script_read.content | default('') | b64decode }}"
+
 - name: Read the table lines
   ansible.builtin.set_fact:
     truenas_storage_guard_table_lines: "{{ truenas_storage_guard_table.stdout_lines | default([]) | map('trim') | list }}"
 
-- name: Say whose the table and the start-up command are
+- name: Say whose the table, the script and the start-up command are
   ansible.builtin.set_fact:
     truenas_storage_guard_table_state: >-
       {{ 'unreadable' if truenas_storage_guard_tables.rc != 0
@@ -54,6 +78,14 @@
                         | selectattr('comment', 'defined')
                         | selectattr('comment', 'equalto', truenas_storage_guard_table_marker) | list | length == 1
          else 'not ours' }}
+    truenas_storage_guard_script_state: >-
+      {{ 'unreadable' if truenas_storage_guard_script_stat.stat is not defined
+         else 'absent' if not truenas_storage_guard_script_stat.stat.exists
+         else 'not ours' if not truenas_storage_guard_script_stat.stat.isreg
+         else 'unreadable' if truenas_storage_guard_script_read.content is not defined
+         else 'not ours' if truenas_storage_guard_script_found.splitlines()[:1] != [truenas_storage_guard_script_marker]
+         else 'ours' if truenas_storage_guard_script_found == truenas_storage_guard_script_file
+         else 'changed' }}
     truenas_storage_guard_entry_state: >-
       {{ 'not ours' if truenas_storage_guard_scripts.rc == 3
          else 'unreadable' if truenas_storage_guard_scripts.rc != 0

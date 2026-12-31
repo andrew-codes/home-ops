@@ -1,5 +1,7 @@
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
+import { machines, savedHost } from "@ha/ssh-public-keys"
+import type { MachineHost, MachineName } from "@ha/ssh-public-keys"
 
 /**
  * Which Proxmox VE node a target configures. Without PVE_NODE it is pve-next, read from
@@ -18,13 +20,12 @@ const hostPattern = /^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$/
 type PveNode = {
   /** The 1Password item and the node's identity in logs. */
   item: string
-  host: string
+  /** The node with its verified public host key, the only one a login to it accepts. */
+  host: MachineHost
   /** Extra vars for the playbook; empty for pve-next, so its run is what it always was. */
   vars: Record<string, unknown>
   /** The root password, exactly as saved, read only when the caller asks for it. */
   rootPassword: () => Promise<string>
-  /** The node's verified public host key, which the cluster commands pin. */
-  sshHostKey: () => Promise<string>
 }
 
 /** An explicitly blank PVE_NODE is a mistake, never a request for pve-next. */
@@ -72,19 +73,15 @@ const resolveNode = async (
     const get = configurationApi.get as (name: string) => Promise<string>
     return {
       item: defaultNode,
-      host: await get("pve-next/host"),
+      host: await savedHost(configurationApi, defaultNode),
       vars: {},
       rootPassword: () => get("pve-next/password"),
-      sshHostKey: async () => (await get("pve-next/ssh-host-key")).trim(),
     }
   }
 
-  const known = configurationApi
-    .getNames()
-    .filter(
-      (name) => name.endsWith("/hostname") && name.startsWith("pve-node-"),
-    )
-    .map((name) => name.slice(0, -"/hostname".length))
+  const known = Object.keys(machines).filter((name) =>
+    name.startsWith("pve-node-"),
+  )
   if (!known.includes(requested)) {
     throw new Error(
       `PVE_NODE "${requested}" is not a node this repository reads from 1Password. Known: ${known.join(", ") || "none"}.`,
@@ -113,14 +110,13 @@ const resolveNode = async (
   const get = configurationApi.get as (name: string) => Promise<string>
   return {
     item: requested,
-    host,
+    host: await savedHost(configurationApi, requested as MachineName, host),
     vars: {
       pve_node_profile: "member",
       pve_node_name: hostname,
       pve_node_item: requested,
     },
     rootPassword: () => get(`${requested}/password`),
-    sshHostKey: async () => (await get(`${requested}/ssh-host-key`)).trim(),
   }
 }
 

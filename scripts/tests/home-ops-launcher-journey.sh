@@ -44,6 +44,7 @@ case "$*" in
 *'vault list'*) printf entered > /workspace/op-entered; echo '[{"name":"home-ops","id":"vhomeops"},{"name":"agents","id":"vagents"}]';;
 *'item list --vault vhomeops '*) echo '[{"id":"ipihole","title":"pihole"},{"id":"iphonessh","title":"pihole-phone-ssh"}]';;
 *'op://vhomeops/ipihole/ip'*) echo 192.0.2.10;;
+*'op://vhomeops/ipihole/ssh-host-key'*) echo "[ERROR] item 'vhomeops/ipihole' does not have a field 'ssh-host-key'" >&2; exit 1;;
 *'op://vhomeops/iphonessh/host-key'*|*'op://vhomeops/iphonessh/public key'*) cat /workspace/test-key.pub;;
 *'op://vhomeops/iphonessh/private key'*) cat /workspace/test-key;;
 *) exit 1;; esac

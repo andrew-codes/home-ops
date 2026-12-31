@@ -7,7 +7,6 @@ import * as terraform from "@ha/terraform"
 import path from "path"
 import { provisionDir, terraformDataDir } from "./paths"
 import { loadSettings, terraformVars } from "./settings"
-import { withSshSession } from "./ssh-session"
 import { assertOwnState } from "./state"
 import {
   assertDiskStorage,
@@ -44,30 +43,27 @@ const run = async (
   const { holdsVm } = await assertOwnState(provisionDir, terraformDataDir)
   const settings = await loadSettings(configurationApi)
 
-  await withSshSession((ssh) =>
-    runPlaybook(
-      path.join(provisionDir, "pve-prepare.yml"),
-      [settings.nodeHost],
-      {
-        ...ssh,
-        pve_node: settings.nodeName,
-        cluster_node: clusterNodeName,
-        vm_id: vmId,
-        vm_name: vmName,
-        vm_in_state: holdsVm,
-        template_id: templateId,
-        template_name: templateName,
-        disk_storage: diskStorage,
-        snippet_storage: snippetStorage,
-        snippet_name: snippetName,
-        memory_mib: memoryMiB,
-        host_reserve_mib: hostReserveMiB,
-        disk_gib: diskGiB,
-      },
-      undefined,
-      // Secret variables stay off the command line, so a comment holding a quote cannot break it.
-      { ssh_public_keys: ansibleKeyList(settings.sshPublicKeys) },
-    ),
+  await runPlaybook(
+    path.join(provisionDir, "pve-prepare.yml"),
+    [settings.nodeHost],
+    {
+      pve_node: settings.nodeName,
+      cluster_node: clusterNodeName,
+      vm_id: vmId,
+      vm_name: vmName,
+      vm_in_state: holdsVm,
+      template_id: templateId,
+      template_name: templateName,
+      disk_storage: diskStorage,
+      snippet_storage: snippetStorage,
+      snippet_name: snippetName,
+      memory_mib: memoryMiB,
+      host_reserve_mib: hostReserveMiB,
+      disk_gib: diskGiB,
+    },
+    undefined,
+    // Secret variables stay off the command line, so a comment holding a quote cannot break it.
+    { ssh_public_keys: ansibleKeyList(settings.sshPublicKeys) },
   )
 
   const vars = terraformVars(settings, diskStorage)
@@ -85,12 +81,13 @@ const run = async (
   }
   await terraform.applyPlan(plan, vars, provisionDir, terraformDataDir)
 
-  await withSshSession((ssh) =>
-    runPlaybook(path.join(provisionDir, "provision.yml"), [settings.nodeHost], {
+  await runPlaybook(
+    path.join(provisionDir, "provision.yml"),
+    [settings.nodeHost],
+    {
       vm_id: vmId,
       guest_ip: network.address,
-      ...ssh,
-    }),
+    },
   )
 
   logger.info(

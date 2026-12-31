@@ -3,10 +3,11 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import {
   ansibleKeyList,
-  existingHostKeyArgs,
   parseSshPublicKeys,
+  savedHost,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
+import type { MachineHost } from "@ha/ssh-public-keys"
 import { requireConfig } from "./config"
 import { canLogin, waitForPort } from "./ssh-probe"
 import { assertAdminUsername, assertIpv4, vmName } from "./vm"
@@ -14,7 +15,8 @@ import { assertAdminUsername, assertIpv4, vmName } from "./vm"
 const sshWaitMs = 120_000
 
 type Guest = {
-  ip: string
+  /** The guest with its saved host key, for runPlaybook. */
+  host: MachineHost
   username: string
   /**
    * Variables both plays need: how Ansible reaches the guest over SSH as the admin
@@ -40,12 +42,13 @@ const withGuest = async <T>(
   use: (guest: Guest) => Promise<T>,
   {
     observability = true,
-    knownHostOnly = false,
-  }: { observability?: boolean; knownHostOnly?: boolean } = {},
+    existingSshOnly = false,
+  }: { observability?: boolean; existingSshOnly?: boolean } = {},
 ): Promise<T> => {
   const ip = assertIpv4(
     await requireConfig(configurationApi, "firstmate-vm/ip"),
   )
+  const host = await savedHost(configurationApi, "firstmate-vm", ip)
   const username = assertAdminUsername(
     await requireConfig(configurationApi, "firstmate-vm/username"),
   )
@@ -66,9 +69,9 @@ const withGuest = async <T>(
       const login = (args: string) => canLogin(ip, username, args)
       let identity = await select(login)
       if (!identity.found) {
-        if (knownHostOnly) {
+        if (existingSshOnly) {
           throw new Error(
-            "SSH to firstmate failed. The scoped deploy requires an already verified server key and does not change SSH trust.",
+            "SSH to firstmate failed. This deploy only uses the SSH server that is there: it does not wait for one.",
           )
         }
         logger.info(
@@ -89,7 +92,7 @@ const withGuest = async <T>(
       }
 
       return use({
-        ip,
+        host,
         username,
         operatorKeys: sshPublicKeys,
         secretVars: { admin_ssh_public_keys: ansibleKeyList(sshPublicKeys) },
@@ -108,9 +111,8 @@ const withGuest = async <T>(
     },
     {
       destination: `${username}@${ip}`,
-      ...(knownHostOnly
-        ? { hostKeyArgs: existingHostKeyArgs(ip), direct: true }
-        : {}),
+      host,
+      direct: existingSshOnly,
     },
   )
 }

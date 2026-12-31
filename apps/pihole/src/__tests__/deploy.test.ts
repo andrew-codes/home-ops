@@ -12,11 +12,14 @@ jest.mock("@ha/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }))
 
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import deploy from "../../scripts/deploy"
 
 const values: Record<string, string> = {
   "pihole/ip": "10.2.0.130",
   "pihole2/ip": "10.2.0.131",
+  "pihole/ssh-host-key": standInHostKey("pihole"),
+  "pihole2/ssh-host-key": standInHostKey("pihole2"),
   "pihole/password": "secret",
   "unifi/ip": "10.2.0.1",
   "tailscale/subnet-routes": "10.0.0.0/8",
@@ -42,7 +45,18 @@ describe("deploy", () => {
     expect(runPlaybook).toHaveBeenCalledTimes(1)
     const [playbook, hosts, vars] = runPlaybook.mock.calls[0]
     expect(playbook).toMatch(/deployment\/index\.yml$/)
-    expect(hosts).toEqual(["10.2.0.130", "10.2.0.131"])
+    expect(hosts).toEqual([
+      {
+        machine: "pihole",
+        address: "10.2.0.130",
+        hostKey: standInHostKey("pihole"),
+      },
+      {
+        machine: "pihole2",
+        address: "10.2.0.131",
+        hostKey: standInHostKey("pihole2"),
+      },
+    ])
     expect(vars.pihole_skip_os_check).toBe(true)
     expect(vars).not.toHaveProperty("pihole_reinstall")
     expect(deployObservability).toHaveBeenCalledTimes(1)

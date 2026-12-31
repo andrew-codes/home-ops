@@ -1,10 +1,11 @@
 import { runPlaybook, type PlaybookOptions } from "@ha/ansible"
+import type { MachineHost } from "@ha/ssh-public-keys"
 import path from "path"
 import { resetDir } from "./paths"
 
 /** Stops the node's reset service, after any running job, so nothing else works on the VM. */
 const holdReset = async (
-  nodeHost: string,
+  nodeHost: MachineHost,
   options?: PlaybookOptions,
 ): Promise<void> => {
   await runPlaybook(
@@ -18,7 +19,7 @@ const holdReset = async (
 }
 
 const tellReset = async (
-  nodeHost: string,
+  nodeHost: MachineHost,
   command: "keep" | "resume" | "release",
   options?: PlaybookOptions,
 ): Promise<void> => {
@@ -34,7 +35,7 @@ const tellReset = async (
 
 /** Holds the service until `releaseReset`, whatever other runs hold and resume it meanwhile. */
 const keepReset = (
-  nodeHost: string,
+  nodeHost: MachineHost,
   options?: PlaybookOptions,
 ): Promise<void> => tellReset(nodeHost, "keep", options)
 
@@ -43,7 +44,7 @@ const keepReset = (
  * newest clean snapshot.
  */
 const releaseReset = (
-  nodeHost: string,
+  nodeHost: MachineHost,
   options?: PlaybookOptions,
 ): Promise<void> => tellReset(nodeHost, "release", options)
 
@@ -52,7 +53,7 @@ const releaseReset = (
  * `keepHeld` then answers that no job may follow. A `keepReset` hold outlasts the resume.
  */
 const whileResetIsHeld = async <T>(
-  nodeHost: string,
+  nodeHost: MachineHost,
   work: () => Promise<T>,
   keepHeld: () => boolean = () => false,
   options?: PlaybookOptions,

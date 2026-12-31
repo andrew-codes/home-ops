@@ -28,7 +28,7 @@ The `nx` commands on this page read 1Password. If the terminal loads an `OP_SERV
    `qemu-guest-agent`), and builds the template from the Ubuntu cloud image if the template ID does not exist yet. A
    template ID another node of the cluster holds is refused, since a clone needs its template on the VM's node.
 2. Terraform (`src/provision/provision.tf`): clones the template into the VM.
-3. `src/provision/provision.yml`: waits for SSH.
+3. `src/provision/provision.yml`: waits for SSH. Then the VM's [host key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes) is read through its node and saved, so step 4 signs in to a VM it just made.
 
 For the node that takes the VM after the move (pve-node-2), `yarn nx run resource-k8s:snippet-node` writes the same
 `k8s-main-user.yaml` on that node (`src/provision/snippet-node.yml`, the same tasks as step 1 through
@@ -79,7 +79,12 @@ value. If another CA signed it, trust that CA the same way as the cluster's.
 
 ## Moving the VM to pve-node-2
 
-`pve-node-2` is the title of the second node's 1Password item. Its name in Proxmox is another one, the `hostname` field of that item. `move-node` and Terraform read the name there, and what they print shows that name. `move-node` also reads the address in the `host` field, and stops when the cluster has another address for that name. From `pve-next` it signs in to that address only with the host key Proxmox keeps for the node, whatever the ssh settings of `pve-next` say.
+`pve-node-2` is the title of the second node's 1Password item. Its name in Proxmox is another one, the `hostname` field of that item. `move-node` and Terraform read the name there, and what they print shows that name. `move-node` also reads the address in the `host` field, and stops when the cluster has another address for that name. Before the play starts, it compares the host key of both nodes with the saved ones and stops when one is another. From `pve-next` it signs in to that address only with the saved host key, whatever the ssh settings of `pve-next` say. `qm migrate` makes its own connections, to that address and, when the cluster has a migration network, to a second one there. It takes no ssh options, so the play puts a small script in the place of `/usr/bin/ssh`. Only `qm migrate`, and the early sign-ins that the offline copy makes for it, can see that script. The script adds the same saved host key, so the key that the cluster keeps and the ssh settings of `pve-next` cannot let another machine in. Its other ssh settings, such as a port, still count. The play stops before any change when Proxmox HA manages the VM, because HA would then make the move itself.
+
+The offline copy makes its sign-ins to `pve-node-2` in two parts:
+
+- **Before it stops the VM**, the play makes the sign-ins that `qm migrate` starts with, through the same script and with Proxmox's own code: one to the address above and, when the cluster has a migration network, one to the second address. They have 60 seconds together. When another machine answers at either address, or one of them does not answer in time, the VM keeps running.
+- **After the VM has stopped**, `qm migrate` makes those sign-ins again and then opens another connection, which carries the disk. The play cannot try that one before, because that would already copy, and the 60 seconds do not cover it. If the ssh settings of `pve-next` send only that connection to another machine, the saved host key still refuses it, but the VM is stopped by then. Step 5 below says how to start it again.
 
 The move has one planned restart, then a live move. The restart gives the VM a CPU type both nodes have (`x86-64-v3`), because a live move needs the same CPU type on both sides. The live move keeps the VM running while its disk copies. The steps run in this order. The play is `src/provision/move-node.yml`, and each mode is an nx target:
 
@@ -94,7 +99,7 @@ In a sitting at the MacBook Pro, one 1Password approval should be enough: run al
 2. `... resource-k8s:move-node/backup`: takes a protected backup to `pbs-nas` and reads its settings back. The move refuses without one under two hours old.
 3. `... resource-k8s:move-node/restart`: sets the CPU type to `x86-64-v3`, stops the VM once, starts it on `pve-next` and checks the new type. This is the one planned outage before the move. Run it at a time you choose. It refuses before it stops anything when either node lacks a CPU flag of x86-64-v3.
 4. `... resource-k8s:move-node`: moves the running VM and its disk to `pve-node-2` online (`qm migrate --online --with-local-disks`), then waits for the Kubernetes node `k8s-main` to be Ready. If Proxmox aborts the online move, the VM stays running on `pve-next` and the command stops with the reason. It never falls back to the offline copy.
-5. Only if step 4 cannot be used, and you choose it: `... resource-k8s:move-node/offline` stops the VM, copies it offline, starts it on `pve-node-2` and waits for the Kubernetes node. It is a separate target and is never started by the online move.
+5. Only if step 4 cannot be used, and you choose it: `... resource-k8s:move-node/offline` stops the VM, copies it offline, starts it on `pve-node-2` and waits for the Kubernetes node. It is a separate target and is never started by the online move. If the connection that carries the disk met another machine, the error says `Host key verification failed` and the VM is stopped. Wait until `qm migrate` has ended. Then check on `pve-next` that `qm status 120144` says `stopped` and that `qm config 120144` still lists the VM's disk, and start it there with `qm start 120144`.
 6. After step 4: `OP_VAULT=home-ops yarn nx run resource-k8s:iscsi/throughput`, a read-only check of one attached iSCSI disk. It reads 1 GiB with direct I/O into `/dev/null` and fails when no iSCSI disk is attached or the read is under 50 MiB/s. Then run `OP_VAULT=home-ops TRUENAS_ISCSI_PATH=storage STORAGE_LINKS_CABLED=confirmed yarn nx run resource-k8s:iscsi/verify`. When either fails, move back online (see [Going back](#moving-the-vm-to-pve-node-2)). Both checks change nothing.
 
 The move never copies the cloud-init snippet. It refuses when the snippet on `pve-node-2` is missing or differs from `pve-next`'s; install it there with `resource-k8s:snippet-node` first.

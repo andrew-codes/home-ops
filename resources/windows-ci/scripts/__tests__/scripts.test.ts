@@ -2,6 +2,7 @@ import { ensureCollection, runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import * as terraform from "@ha/terraform"
 import * as childProcess from "node:child_process"
 import { spawnSync } from "node:child_process"
@@ -48,6 +49,7 @@ const values: Record<string, string> = {
   "pve-node-2/hostname": "node-b",
   "pve-node-2/host": "192.0.2.12",
   "k8s/ip": "192.0.2.13",
+  "pve-node-2/ssh-host-key": standInHostKey("pve-node-2"),
   "pve-next/host": "192.0.2.11",
   "pve-next/password": "not-a-real-password",
   "windows-ci/product-key": "AAAAA-BBBBB-CCCCC-DDDDD-EEEEE",
@@ -56,6 +58,13 @@ const values: Record<string, string> = {
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGMMsM+WlZcz8sWFxxyioi0EhuFQUwUPHTC6y3qPyJto operator",
   "dev/ssh-key/public":
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMivw5ECHV4P1/8tysEjB1NJjVfPVXejSH9opyckEplJ dev",
+}
+
+// What the plays on the second node are given: the node with its saved host key.
+const node = {
+  machine: "pve-node-2",
+  address: "192.0.2.12",
+  hostKey: standInHostKey("pve-node-2"),
 }
 
 const configurationApi = (overrides: Record<string, string> = {}) =>
@@ -190,8 +199,11 @@ describe("provision", () => {
     ])
     const nodeHosts = jest
       .mocked(runPlaybook)
-      .mock.calls.flatMap(([, hosts]) => hosts)
-    expect(new Set(nodeHosts)).toEqual(new Set(["192.0.2.12"]))
+      .mock.calls.map(([, hosts]) => hosts)
+    expect(nodeHosts.length).toBeGreaterThan(0)
+    for (const hosts of nodeHosts) {
+      expect(hosts).toEqual([node])
+    }
   })
 
   it("refuses the cluster API node as the placement target before contacting a node", async () => {
@@ -600,7 +612,7 @@ describe("deploy-reset", () => {
 
     const [, hosts, vars, , secrets] = jest.mocked(runPlaybook).mock.calls[0]
     expect(steps).toEqual(["reset/deploy.yml"])
-    expect(hosts).toEqual(["192.0.2.12"])
+    expect(hosts).toEqual([node])
     expect(vars).toMatchObject({
       vm_id: "30400",
       vm_address: "192.168.50.20",
@@ -1085,7 +1097,7 @@ describe("the VM's size and place", () => {
       terraformVars(
         {
           nodeName: "node-b",
-          nodeHost: "192.0.2.12",
+          nodeHost: node,
           pveHost: "192.0.2.11",
           pmPassword: "not-a-real-password",
         },

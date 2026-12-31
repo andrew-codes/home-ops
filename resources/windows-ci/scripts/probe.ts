@@ -20,7 +20,7 @@ import { guestConnection } from "./snapshot"
 import { storageControl, storageTarget, type Control } from "./storage-control"
 import { ciNetwork, network, snapshotPrefix, vmId } from "./vm"
 
-// Ansible and ssh name the machine they reach, and no output of this run may.
+// Ansible and ssh print the machine's address, which no output of this run may hold.
 const quiet = { quiet: true }
 
 // What targets.py builds the Windows list from, beside the CI machine it reads itself.
@@ -101,7 +101,7 @@ const run = async (
   ensureCollection("ansible.windows")
   // Each call holds the list to the two paths a job must never have.
   // Node's own error names the host.
-  const node = await lookup(nodeHost, 4).catch(() => {
+  const node = await lookup(nodeHost.address, 4).catch(() => {
     throw new Error("The Proxmox node's name does not resolve.")
   })
   const required = [ciMachine.address, node.address]
@@ -196,7 +196,7 @@ const run = async (
         await withGuestSession((session) =>
           runPlaybook(
             path.join(resetDir, "probe.yml"),
-            [network.address],
+            { playChecks: [network.address] },
             {
               ...guestConnection,
               ...session,

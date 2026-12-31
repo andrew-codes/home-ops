@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { savedHosts } from "@ha/ssh-public-keys"
 import path from "path"
 
 /**
@@ -11,23 +12,29 @@ import path from "path"
  * repo does not manage (Home Assistant OS, for one) needs the same rsyslog
  * forwarding by hand; see README.md#proxmox-guests.
  *
- * Run it again after provisioning a new guest, and add the guest's address and display name to `guestNames` here.
+ * Run it again after provisioning a new guest, and add it to `guests` and `guestNames` here.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
   logger.info("Deploying guest observability configuration")
 
-  const observabilityHost = await configurationApi.get("k8s/ip")
+  const guests = await savedHosts(configurationApi, [
+    "pihole",
+    "pihole2",
+    "tailscale",
+    "k8s-main",
+  ])
+  const [pihole, pihole2, tailscale, node] = guests
+  const observabilityHost = node.address
   // Each guest's logs are stamped with this display name instead of its OS
   // hostname, which can be localhost or blank. The OS hostnames are not changed.
   const guestNames: Record<string, string> = {
-    [await configurationApi.get("pihole/ip")]: "pihole-1",
-    [await configurationApi.get("pihole2/ip")]: "pihole-2",
-    [await configurationApi.get("tailscale/ip")]: "tailscale",
+    [pihole.address]: "pihole-1",
+    [pihole2.address]: "pihole-2",
+    [tailscale.address]: "tailscale",
     [observabilityHost]: "k8s-node",
   }
-  const guests = Object.keys(guestNames)
 
   const playbook = path.join(
     __dirname,

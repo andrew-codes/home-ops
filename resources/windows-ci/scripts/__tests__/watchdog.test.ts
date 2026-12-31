@@ -1,3 +1,8 @@
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
+import {
+  sshdAvailable,
+  withSshServers,
+} from "@ha/ssh-public-keys/test-support/ssh-servers"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -106,6 +111,12 @@ it("cancels when nothing has come for 60 s, also before the first answer", () =>
   expect(createJudge(0).check(60_000)).toBe("the node stopped answering")
 })
 
+const host = {
+  machine: "pve-node-2",
+  address: "192.0.2.42",
+  hostKey: standInHostKey("pve-node-2"),
+}
+
 describe("withWatchdog", () => {
   const PATH = process.env.PATH
   let dir: string
@@ -146,7 +157,7 @@ describe("withWatchdog", () => {
   it("cancels the work when the session with the node ends", async () => {
     node("ok\\n", "sleep 1")
 
-    await expect(withWatchdog("192.0.2.42", untilAborted)).rejects.toThrow(
+    await expect(withWatchdog(host, untilAborted)).rejects.toThrow(
       "The watchdog cancelled the setup: the session with the node ended.",
     )
   }, 30_000)
@@ -155,7 +166,7 @@ describe("withWatchdog", () => {
     node("", "exit 255")
     const work = jest.fn()
 
-    await expect(withWatchdog("192.0.2.42", work)).rejects.toThrow(
+    await expect(withWatchdog(host, work)).rejects.toThrow(
       "The watchdog cancelled the setup",
     )
     expect(work).not.toHaveBeenCalled()
@@ -167,7 +178,7 @@ describe("withWatchdog", () => {
     process.env.HOME_OPS_NOTES = dir
 
     try {
-      await expect(withWatchdog("192.0.2.42", untilAborted)).rejects.toThrow(
+      await expect(withWatchdog(host, untilAborted)).rejects.toThrow(
         "The watchdog cancelled the setup: the session with the node ended.",
       )
     } finally {
@@ -178,12 +189,35 @@ describe("withWatchdog", () => {
   it("ends the session once the work is done", async () => {
     node("ok\\n", "exec sleep 60")
 
-    await expect(withWatchdog("192.0.2.42", async () => "done")).resolves.toBe(
-      "done",
-    )
+    await expect(withWatchdog(host, async () => "done")).resolves.toBe("done")
     for (let tries = 0; sessionRuns() && tries < 100; tries++) {
       await new Promise((resolve) => setTimeout(resolve, 50))
     }
     expect(sessionRuns()).toBe(false)
   }, 30_000)
 })
+
+// The node's own log names the account only once ssh has sent it, which is after the key check.
+const withServer = sshdAvailable ? it : it.skip
+withServer(
+  "starts no work and signs in to nothing when the node shows another key",
+  () =>
+    withSshServers(async ({ serve, accountKnownHosts }) => {
+      const server = await serve(host.machine, host.address)
+      // The operator's own settings trust the key it shows, so only the saved one can refuse it.
+      fs.writeFileSync(
+        accountKnownHosts,
+        `${host.address} ${server.host.hostKey}\n`,
+      )
+      const work = jest.fn()
+
+      await expect(
+        withWatchdog({ ...server.host, hostKey: host.hostKey }, work),
+      ).rejects.toThrow("the session with the node ended")
+
+      expect(work).not.toHaveBeenCalled()
+      expect(server.log()).toContain("Connection closed by")
+      expect(server.log()).not.toContain("andrew")
+    }),
+  30_000,
+)

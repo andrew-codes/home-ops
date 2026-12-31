@@ -2,9 +2,11 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import {
+  checkHostKeys,
   withPinnedPasswordLogin,
   withSshPublicKeyIdentities,
 } from "@ha/ssh-public-keys"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import { listKnownClients, withUnifiSession } from "@ha/unifi-client"
 import { execFileSync } from "child_process"
 import { EventEmitter } from "events"
@@ -20,6 +22,7 @@ jest.mock("@ha/logger", () => ({
 }))
 jest.mock("@ha/ssh-public-keys", () => ({
   ...jest.requireActual("@ha/ssh-public-keys"),
+  checkHostKeys: jest.fn(),
   withPinnedPasswordLogin: jest.fn(),
   withSshPublicKeyIdentities: jest.fn(),
 }))
@@ -45,11 +48,9 @@ const values: Record<string, string> = {
   "pve-node-2/hostname": "node-b\n",
   "pve-node-2/host": "192.0.2.6",
   "pve-node-2/password": "node two root password",
-  "pve-next/ssh-host-key":
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirstStandInHostKey pve-next",
-  "pve-node-2/ssh-host-key":
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISecondStandInHostKey",
-  "pbs/ssh-host-key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPbsStandInHostKey",
+  "pve-next/ssh-host-key": `${standInHostKey("pve-next")} pve-next`,
+  "pve-node-2/ssh-host-key": standInHostKey("pve-node-2"),
+  "pbs/ssh-host-key": standInHostKey("pbs"),
   "proxmox-ssh-key/public": `${KEY}\n`,
   "pbs/ip": "192.0.2.21",
   "pbs/username": "pbs-login\n",
@@ -74,6 +75,22 @@ const configuration = (
   } as unknown as ConfigurationApi<Configuration>
 }
 
+const first = {
+  machine: "pve-next",
+  address: "192.0.2.5",
+  hostKey: standInHostKey("pve-next"),
+}
+const second = {
+  machine: "pve-node-2",
+  address: "192.0.2.6",
+  hostKey: standInHostKey("pve-node-2"),
+}
+const pbs = {
+  machine: "pbs",
+  address: "192.0.2.21",
+  hostKey: standInHostKey("pbs"),
+}
+
 const run = jest.mocked(runPlaybook)
 const originalEnv = process.env
 let keyLogsIn = true
@@ -95,8 +112,8 @@ beforeEach(() => {
     }))) as never)
   jest
     .mocked(withPinnedPasswordLogin)
-    .mockImplementation((async (destination, hostKey, use) =>
-      use({ pinned: `${destination} ${hostKey}` })) as never)
+    .mockImplementation((async (user, host, use) =>
+      use({ pinned: `${user}@${host.address} ${host.hostKey}` })) as never)
   run.mockResolvedValue(undefined)
   jest
     .mocked(withUnifiSession)
@@ -136,24 +153,31 @@ describe("cluster", () => {
       .mocked(withSshPublicKeyIdentities)
       .mock.calls.map(([, , , isolation]) => [
         isolation.destination,
-        isolation.hostKey,
+        isolation.host,
       ])
     expect(pinned).toEqual([
-      [
-        "root@192.0.2.5",
-        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFirstStandInHostKey",
-      ],
-      [
-        "root@192.0.2.6",
-        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAISecondStandInHostKey",
-      ],
+      ["root@192.0.2.5", first],
+      ["root@192.0.2.6", second],
     ])
     const vars = run.mock.calls.find(([name]) =>
       String(name).endsWith("cluster.yml"),
     )?.[2]
-    expect(vars?.cluster_pbs_host_key).toBe(
-      "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPbsStandInHostKey",
-    )
+    expect(vars?.cluster_pbs_host_key).toBe(standInHostKey("pbs"))
+  })
+
+  it("checks all three machines before the first login", async () => {
+    jest
+      .mocked(checkHostKeys)
+      .mockRejectedValueOnce(new Error("ssh refused a host key"))
+
+    await expect(
+      cluster(configuration(), undefined, { mode: "join" }),
+    ).rejects.toThrow("ssh refused a host key")
+
+    expect(checkHostKeys).toHaveBeenCalledWith([first, second, pbs])
+    expect(withPinnedPasswordLogin).not.toHaveBeenCalled()
+    expect(withSshPublicKeyIdentities).not.toHaveBeenCalled()
+    expect(run).not.toHaveBeenCalled()
   })
 
   it.each([
@@ -162,10 +186,17 @@ describe("cluster", () => {
     "pbs/ssh-host-key",
   ])("refuses a blank %s before any login", async (name) => {
     await expect(
-      cluster(configuration({ [name]: " \n" }), undefined, { mode: "check" }),
-    ).rejects.toThrow(
-      "host key in 1Password is empty or not one public key line",
-    )
+      cluster(
+        configuration({
+          [name]: " \n",
+          "proxmox-firstmate-ssh/host-key-pve-next": "",
+          "proxmox-firstmate-ssh/host-key-pve-node-2": "",
+          "pbs-firstmate-ssh/host-key": "",
+        }),
+        undefined,
+        { mode: "check" },
+      ),
+    ).rejects.toThrow("No SSH host key is saved for")
     expect(withSshPublicKeyIdentities).not.toHaveBeenCalled()
     expect(run).not.toHaveBeenCalled()
   })
@@ -202,7 +233,8 @@ describe("cluster", () => {
 
     const [playbook, hosts, vars] = run.mock.calls[0]
     expect(playbook).toMatch(/src\/deploy\/cluster\.yml$/)
-    expect(hosts).toEqual(["192.0.2.5", "192.0.2.6"])
+    expect(hosts).toEqual([first, second])
+    expect(run.mock.calls[0][5]).toEqual({ delegates: [pbs] })
     expect(vars).toMatchObject({
       cluster_name: "home",
       cluster_first_host: "192.0.2.5",
@@ -268,7 +300,7 @@ describe("cluster", () => {
       cluster(configuration({ "pbs/ip": "  \n" }), undefined, {
         mode: "check",
       }),
-    ).rejects.toThrow("pbs/ip item in 1Password is empty")
+    ).rejects.toThrow('"pbs/ip" in 1Password')
   })
 
   it("passes the settings of the captain's environment", async () => {
@@ -391,7 +423,7 @@ describe("cluster join", () => {
       ),
       cluster_new_host_key: values["pve-node-2/ssh-host-key"],
     })
-    expect(revoke[1]).toEqual(["192.0.2.21"])
+    expect(revoke[1]).toEqual([pbs])
     expect(revoke[2]).toEqual(form[2]?.cluster_pbs_login)
     expect(revoke[4]).toEqual({ ansible_password: "pbs login password" })
   })

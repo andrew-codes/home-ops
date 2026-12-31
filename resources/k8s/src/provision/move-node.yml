@@ -53,7 +53,8 @@
     from_node: pve-next
     # to_node is the target's name in Proxmox and to_address its address, which scripts/move-node.ts reads from the
     # `hostname` and `host` fields of the pve-node-2 item. Neither has a default here: the title of that item is not
-    # the name, and only both together tell the second node from another member.
+    # the name, and only both together tell the second node from another member. to_host_key is the host key saved
+    # for it, from the `ssh-host-key` field, which is not the one the cluster keeps.
     move_mode: plan
     vg_name: pve
     disk_storage: local-lvm
@@ -72,13 +73,43 @@
     lvm_read_only: --nolocking --config devices/hints=none --devicesfile=
     # The measured management-path speed, 900 Mbit/s, for the printed estimate. The storage path is not measured.
     link_mib_per_s: 107
-    # To the address Proxmox itself uses for the target, with the host key the target keeps in the cluster's files
-    # (PVE/SSHInfo.pm). Its name need not resolve. -F /dev/null because the ssh settings of the node this runs on could
-    # accept any key, name another source of keys or reuse a connection that is already open.
-    target_ssh: >-
-      ssh -F /dev/null -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no
-      -o HostKeyAlias={{ to_node }} -o UserKnownHostsFile=/etc/pve/nodes/{{ to_node }}/ssh_known_hosts
-      -o GlobalKnownHostsFile=none root@{{ to_address }}
+    # What holds a connection to the saved host key, whatever the ssh settings and the known hosts of the node it starts
+    # on say: for each option, ssh keeps the first value it is given.
+    saved_key_options: >-
+      -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o VerifyHostKeyDNS=no -o ControlPath=none
+      -o UserKnownHostsFile=none -o GlobalKnownHostsFile=none -o "KnownHostsCommand=/bin/echo %H {{ to_host_key }}"
+    target_ssh: ssh -F /dev/null -o BatchMode=yes {{ saved_key_options }} root@{{ to_address }}
+    # The target's own API, asked there. Asked for another node's path, pvesh makes this same hop itself, under the key
+    # the cluster keeps (PVE/CLI/pvesh.pm).
+    target_pvesh: "{{ target_ssh }} pvesh --noproxy"
+    # qm migrate signs in to the target itself: at to_address, and at a second address when the cluster has a migration
+    # network. It takes no ssh options and always runs /usr/bin/ssh (PVE/SSHInfo.pm), so the command after this gets a
+    # script with those options in that place, which only it can see.
+    with_saved_key: |-
+      set -e
+      dir=$(mktemp -d)
+      trap 'rm -rf "$dir"' EXIT
+      cp /usr/bin/ssh "$dir/ssh"
+      printf '#!/bin/sh\nexec "%s" %s "$@"\n' "$dir/ssh" {{ saved_key_options | quote }} >"$dir/saved-key-ssh"
+      chmod 755 "$dir/saved-key-ssh"
+      unshare --mount --propagation slave /bin/sh -ec 'mount --bind "$0" /usr/bin/ssh; exec "$@"' "$dir/saved-key-ssh"
+    # --migration_type secure, because a cluster set to insecure sends the VM's disk and memory past ssh.
+    migrate: >-
+      {{ with_saved_key }} qm migrate {{ vm_id }} {{ to_node }} --with-local-disks --targetstorage {{ disk_storage }}
+      --migration_type secure
+    # The sign-ins qm migrate makes before it copies, made by the code it uses for them (PVE/AbstractMigrate.pm), so with
+    # the same words: ssh settings can choose a route by them. With a migration network, get_ssh_info asks at to_address
+    # for the target's address there.
+    migration_sign_in: |-
+      use PVE::Cluster;
+      use PVE::DataCenterConfig;
+      use PVE::SSHInfo;
+      PVE::Cluster::cfs_update();
+      my $network = PVE::Cluster::cfs_read_file('datacenter.cfg')->{migration}->{network};
+      my $ssh = PVE::SSHInfo::ssh_info_to_command(PVE::SSHInfo::get_ssh_info($ARGV[0], $network));
+      exec(@$ssh, '/bin/true') or die "cannot run $ssh->[0]: $!\n";
+    # For all of those together: ssh waits without an end for a machine that takes the connection and then says nothing.
+    migration_sign_in_seconds: 60
     # The CPU flags of x86-64-v3 (what QEMU's x86-64-v3 model needs), as /proc/cpuinfo names them.
     shared_cpu_flags: [avx, avx2, bmi1, bmi2, f16c, fma, abm, movbe, xsave]
     shutdown_timeout_seconds: 900
@@ -139,10 +170,12 @@
         quiet: true
 
     - name: Read the CPU flags of both nodes
-      ansible.builtin.command: pvesh get /nodes/{{ item }}/status --output-format json
-      loop: ["{{ from_node }}", "{{ to_node }}"]
+      ansible.builtin.command: "{{ item.pvesh }} get /nodes/{{ item.node }}/status --output-format json"
+      loop:
+        - { node: "{{ from_node }}", pvesh: pvesh }
+        - { node: "{{ to_node }}", pvesh: "{{ target_pvesh }}" }
       loop_control:
-        label: "{{ item }}"
+        label: "{{ item.node }}"
       register: node_status
       changed_when: false
 
@@ -151,11 +184,11 @@
         that:
           - shared_cpu_flags | difference((item.stdout | from_json).cpuinfo.flags.split()) | length == 0
         fail_msg: >-
-          {{ item.item }} does not run the shared CPU type x86-64-v3: its CPU lacks {{ shared_cpu_flags | difference((item.stdout | from_json).cpuinfo.flags.split()) | join(', ') }}. Nothing was changed.
+          {{ item.item.node }} does not run the shared CPU type x86-64-v3: its CPU lacks {{ shared_cpu_flags | difference((item.stdout | from_json).cpuinfo.flags.split()) | join(', ') }}. Nothing was changed.
         quiet: true
       loop: "{{ node_status.results }}"
       loop_control:
-        label: "{{ item.item }}"
+        label: "{{ item.item.node }}"
 
     - name: Find the VM by its ID
       ansible.builtin.set_fact:
@@ -178,6 +211,16 @@
         that: vm_items[0].node != to_node
         fail_msg: The VM is already on {{ to_node }}. Nothing was changed.
         quiet: true
+
+    # The HA service moves a VM that it manages by itself, so its connections would not get the script of `migrate`.
+    - name: Require that Proxmox HA does not manage the VM (plan, move and offline modes)
+      ansible.builtin.assert:
+        that: vm_items[0].hastate is not defined
+        fail_msg: >-
+          Proxmox HA manages {{ vm_name }}, so it would make the move itself and could sign in to another machine than the
+          one with the saved host key. Take the VM out of HA for the move. Nothing was changed.
+        quiet: true
+      when: move_mode in ['plan', 'move', 'offline']
 
     # --current, here and below: what the VM runs with, not a change that waits for its next restart.
     - name: Read the VM's configuration on the source node
@@ -207,7 +250,7 @@
       changed_when: false
 
     - name: Read the bridges of the target node
-      ansible.builtin.command: pvesh get /nodes/{{ to_node }}/network --output-format json
+      ansible.builtin.command: "{{ target_pvesh }} get /nodes/{{ to_node }}/network --output-format json"
       register: target_network
       changed_when: false
 
@@ -486,7 +529,9 @@
       when: move_mode == 'move'
       block:
         - name: Move the running VM online with its local disks
-          ansible.builtin.command: qm migrate {{ vm_id }} {{ to_node }} --online --with-local-disks --targetstorage {{ disk_storage }}
+          ansible.builtin.shell:
+            cmd: "{{ migrate }} --online"
+            executable: /bin/sh
           changed_when: true
       rescue:
         - name: Read where the VM is after the aborted online move (move mode)
@@ -505,6 +550,25 @@
             msg: >-
               The online move aborted, so {{ vm_name }} stays running on {{ from_node }}. Nothing was copied and the VM was not stopped. Read the migration error above. The offline copy stops the VM for about an hour; run it only as the offline mode, when you choose it.
 
+    # qm migrate first signs in once the VM is stopped here, so the play makes the same sign-ins before that. Its later
+    # ones cannot be made without copying. Another key there, or one that changes in between, is still refused, but then
+    # the VM stays stopped on the source node.
+    - name: Sign in to the target node as qm migrate will, before the VM stops (offline mode)
+      when: move_mode == 'offline'
+      block:
+        - name: Sign in with Proxmox's own code and the saved host key
+          ansible.builtin.shell:
+            cmd: >-
+              {{ with_saved_key }} timeout --kill-after=5 {{ migration_sign_in_seconds }}
+              /usr/bin/perl -e {{ migration_sign_in | quote }} {{ to_node }}
+            executable: /bin/sh
+          changed_when: false
+      rescue:
+        - name: Stop with the reason, the VM still running on the source node (offline mode)
+          ansible.builtin.fail:
+            msg: >-
+              {{ from_node }} could not sign in to {{ to_node }} as qm migrate would, with the saved host key and within {{ migration_sign_in_seconds }} seconds. Read the error above. Nothing was changed, and {{ vm_name }} was not stopped.
+
     - name: Stop the VM before the copy (offline mode)
       ansible.builtin.command: qm shutdown {{ vm_id }} --timeout {{ shutdown_timeout_seconds }}
       when: move_mode == 'offline'
@@ -518,17 +582,19 @@
       when: move_mode == 'offline'
 
     - name: Move the VM and its disk to the target node (offline mode)
-      ansible.builtin.command: qm migrate {{ vm_id }} {{ to_node }} --with-local-disks --targetstorage {{ disk_storage }}
+      ansible.builtin.shell:
+        cmd: "{{ migrate }}"
+        executable: /bin/sh
       when: move_mode == 'offline'
       changed_when: true
 
     - name: Start the VM on the target node (offline mode)
-      ansible.builtin.command: pvesh create /nodes/{{ to_node }}/qemu/{{ vm_id }}/status/start
+      ansible.builtin.command: "{{ target_pvesh }} create /nodes/{{ to_node }}/qemu/{{ vm_id }}/status/start"
       when: move_mode == 'offline'
       changed_when: true
 
     - name: Wait for the VM to run on the target node (move and offline modes)
-      ansible.builtin.command: pvesh get /nodes/{{ to_node }}/qemu/{{ vm_id }}/status/current --output-format json
+      ansible.builtin.command: "{{ target_pvesh }} get /nodes/{{ to_node }}/qemu/{{ vm_id }}/status/current --output-format json"
       register: running
       until: (running.stdout | from_json).status == 'running'
       retries: "{{ start_retries | int }}"

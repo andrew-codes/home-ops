@@ -29,6 +29,7 @@
         "{workspaceRoot}/infrastructure/production/secrets/kustomization.yaml",
         "{workspaceRoot}/tools/nx-secrets-generators/**/*",
         "{workspaceRoot}/packages/configuration-1password/**/*",
+        "{workspaceRoot}/packages/ssh-public-keys/machines.json",
         "{workspaceRoot}/apps/pihole/scripts/phone-status.py",
         "{workspaceRoot}/apps/unifi/src/ci/settings.ts",
         "{workspaceRoot}/infrastructure/base/arc/isolation-job/**/*",

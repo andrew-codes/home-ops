@@ -173,13 +173,18 @@ def forward(node, words):
     return done.returncode
 
 
+def saved_key(node):
+    """The host key the job was handed for a node, as `type blob`."""
+    return ' '.join(Path(os.environ['HOME_OPS_' + NODES[node] + '_KNOWN_HOSTS']).read_text().split()[1:3])
+
+
 def forward_ssh(words):
-    """The one hop a play makes itself, from pve-next to pve-node-2 as root. The job signs in to pve-node-2 directly:
-    pve-next has no key of the job's, and no command runs through it."""
-    name = own_name('pve-node-2')
+    """The one hop a play makes itself, from pve-next to pve-node-2 as root, under the saved host key. The job signs in to
+    pve-node-2 directly, under that same key: pve-next has no key of the job's, and no command runs through it."""
     hop = ['-F', '/dev/null', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'UpdateHostKeys=no',
-           '-o', f'HostKeyAlias={name}', '-o', f'UserKnownHostsFile=/etc/pve/nodes/{name}/ssh_known_hosts',
-           '-o', 'GlobalKnownHostsFile=none', 'root@' + os.environ['HOME_OPS_PVE_NODE_2_HOST']]
+           '-o', 'VerifyHostKeyDNS=no', '-o', 'ControlPath=none', '-o', 'UserKnownHostsFile=none',
+           '-o', 'GlobalKnownHostsFile=none', '-o', 'KnownHostsCommand=/bin/echo %H ' + saved_key('pve-node-2'),
+           'root@' + os.environ['HOME_OPS_PVE_NODE_2_HOST']]
     if words[:len(hop)] != hop:
         print('REFUSED  ssh ' + ' '.join(words), file=sys.stderr)
         return 126
@@ -220,7 +225,7 @@ def move_plan():
     # no read of the node's configuration before it holds for the listing's own.
     status = run_play('pve-next', ['date', 'lvs', 'pvecm', 'pvesh', 'qm', 'sha256sum'], MOVE_PLAY,
                       {'move_mode': 'plan', 'read_backups': False, 'to_node': own_name('pve-node-2'),
-                       'to_address': os.environ['HOME_OPS_PVE_NODE_2_HOST']})
+                       'to_address': os.environ['HOME_OPS_PVE_NODE_2_HOST'], 'to_host_key': saved_key('pve-node-2')})
     print("PASS  the rehearsal's checks pass. Before the move: the Route line above says whether the restart is still "
           'to come, and the move needs a backup under two hours old, which this job does not list, make or check'
           if status == 0 else 'FAIL  the move cannot run: see the task that failed')

@@ -58,7 +58,7 @@ elif words[:1] == ['read']:
     vault, title, field = words[-1][len('op://'):].split('?')[0].split('/')
     values = [f['value'] for f in find(IDS.get(vault, vault), title)['fields'] if field in (f['id'], f['label'])]
     if not values:
-        sys.exit(f'[ERROR] "{title}" has no field "{field}"')
+        sys.exit(f"[ERROR] could not read secret: item '{vault}/{title}' does not have a field '{field}'")
     sys.stdout.write(values[0] if '--no-newline' in words or values[0].endswith('\n') else values[0] + '\n')
 elif words[:2] == ['item', 'list']:
     print(json.dumps([{key: item[key] for key in ('id', 'title', 'category')} for item in state[option('--vault')]]))

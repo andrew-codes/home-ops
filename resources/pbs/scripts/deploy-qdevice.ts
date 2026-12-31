@@ -32,10 +32,10 @@ const run = async (
     nodes.push(address)
   }
 
-  await withPbsLogin(configurationApi, ({ ip, vars, secretVars }) =>
+  await withPbsLogin(configurationApi, ({ host, vars, secretVars }) =>
     runPlaybook(
       path.join(__dirname, "qdevice.yml"),
-      [ip],
+      [host],
       { ...vars, pbs_qdevice_nodes: nodes },
       undefined,
       secretVars,

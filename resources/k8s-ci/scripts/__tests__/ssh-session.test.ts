@@ -104,6 +104,9 @@ describe("withSshSession", () => {
           /^userknownhostsfile \/home\/tester\/\.ssh\/known_hosts$/m,
         )
         expect(printed).toMatch(/^hostkeyalgorithms ssh-ed25519$/m)
+        expect(printed).toMatch(/^globalknownhostsfile \/dev\/null$/m)
+        expect(printed).toMatch(/^verifyhostkeydns false$/m)
+        expect(printed).toMatch(/^updatehostkeys false$/m)
         expect(printed).toMatch(/^controlmaster auto$/m)
         expect(printed).toMatch(/^controlpersist 60$/m)
         expect(printed).toContain(

@@ -99,10 +99,12 @@ class Journey(disk.SentToTheNode):
         self.assertEqual((code, receipt["STAGE"], receipt["CHANGES"]), (1, "JOB", "yes"))
 
     def test_a_missing_vault_field_reaches_no_node(self):
-        for field in ("private key", "host-key-pve-node-2"):
+        # The node's own host key field is absent in this vault, so without the older copy it has none.
+        for field, named in (("private key", "proxmox-firstmate-ssh/private key"),
+                             ("host-key-pve-node-2", "pve-node-2/ssh-host-key")):
             with self.subTest(field):
                 code, receipt = self.launch(without=field)
-                self.assertEqual((code, receipt["STAGE"], receipt.get("FIELD")), (1, "VAULT_READ", "proxmox-firstmate-ssh/" + field))
+                self.assertEqual((code, receipt["STAGE"], receipt.get("FIELD")), (1, "VAULT_READ", named))
                 self.assertEqual((self.sent(), disk.KEPT.exists()), ([], False))
 
     def test_a_real_disk(self):

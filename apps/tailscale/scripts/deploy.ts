@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { savedHost } from "@ha/ssh-public-keys"
 import path from "path"
 import deployObservability from "./deploy-observability"
 
@@ -13,7 +14,7 @@ const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
   logger.info("Deploying Tailscale")
-  const ip = await configurationApi.get("tailscale/ip")
+  const host = await savedHost(configurationApi, "tailscale")
   const authKey = await configurationApi.get("tailscale/auth-key")
   const subnetRoutes = (
     await configurationApi.get("tailscale/subnet-routes")
@@ -26,7 +27,7 @@ const run = async (
   // environment to a temporary file whenever it runs a command synchronously.
   process.env.TAILSCALE_AUTH_KEY = authKey
   try {
-    await runPlaybook(path.join(deploymentPath, "index.yml"), [ip], {
+    await runPlaybook(path.join(deploymentPath, "index.yml"), [host], {
       hostname: "tailscale",
       subnetRoutes: subnetRoutes.join(","),
     })

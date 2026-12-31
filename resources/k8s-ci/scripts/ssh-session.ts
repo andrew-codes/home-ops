@@ -35,15 +35,14 @@ const withSshSession = async <T>(
  * lapse. The host name is not used once the socket is named.
  */
 const closeConnections = (dir: string): void => {
-  for (const entry of readdirSync(dir)) {
-    spawnSync(
-      "ssh",
-      ["-S", path.join(dir, entry), "-O", "exit", "ci-control"],
-      {
-        stdio: "ignore",
-        timeout: 10_000,
-      },
-    )
+  const sockets = readdirSync(dir, { withFileTypes: true }).filter((entry) =>
+    entry.isSocket(),
+  )
+  for (const { name } of sockets) {
+    spawnSync("ssh", ["-S", path.join(dir, name), "-O", "exit", "ci-control"], {
+      stdio: "ignore",
+      timeout: 10_000,
+    })
   }
 }
 

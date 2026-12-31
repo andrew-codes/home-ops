@@ -195,6 +195,7 @@ const listenForSshd = async (
       const target = (name: string, port: number): string[] => [
         `Host ${name}`,
         "  HostName 127.0.0.1",
+        `  HostKeyAlias ${name}`,
         `  Port ${port}`,
         `  User ${user}`,
         "  ProxyJump jumpalias",
@@ -234,6 +235,8 @@ const listenForSshd = async (
       {
         const fingerprint = (name: string): string =>
           sh("ssh-keygen", ["-lf", join(dir, `${name}.pub`)]).split(" ")[1]
+        const hostKey = (host: string): string =>
+          readFileSync(join(dir, `${host}.pub`), "utf8")
         const accepted = (host: string): string[] =>
           [
             ...readFileSync(join(dir, `log-${host}`), "utf8").matchAll(
@@ -296,7 +299,11 @@ const listenForSshd = async (
                 fingerprint(`k${selected.at(-1)}`),
               )
             },
-            { destination: `${user}@${name}`, sshCommand: wrapper },
+            {
+              destination: `${user}@${name}`,
+              sshCommand: wrapper,
+              host: { machine: name, address: name, hostKey: hostKey(host) },
+            },
           )
         }
         // A key the target does not authorize cannot become the deploy's connection,
@@ -306,7 +313,15 @@ const listenForSshd = async (
             listed.slice(0, 1),
             "publickey",
             (select) => select(async () => true),
-            { destination: `${user}@tgtb`, sshCommand: wrapper },
+            {
+              destination: `${user}@tgtb`,
+              sshCommand: wrapper,
+              host: {
+                machine: "tgtb",
+                address: "tgtb",
+                hostKey: hostKey("hb"),
+              },
+            },
           ),
         ).rejects.toThrow("different key")
         // The second listed key is the one target A authorizes, the third target B's.

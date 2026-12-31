@@ -15,6 +15,31 @@ import subprocess
 import sys
 
 STATE = pathlib.Path("/tmp/startup.json")
+
+
+def validate(data, create):
+    """What TrueNAS 27.0.1 refuses of a start-up entry, by its source (tag TS-27.0.1):
+    api/base/model.py forbids unknown keys, is strict about types and caps every string
+    at 1024 characters; api/v27_0_0/initshutdownscript.py caps `comment` at 255 and
+    limits `type` and `when`; plugins/init_shutdown_script/crud.py wants a command."""
+    types = {"type": str, "command": str, "script": str, "when": str, "enabled": bool, "timeout": int, "comment": str}
+    for key, value in data.items():
+        if key not in types:
+            sys.exit(f"[EINVAL] data.{key}: Extra inputs are not permitted")
+        if type(value) is not types[key] and not (key in ("command", "script") and value is None):
+            sys.exit(f"[EINVAL] data.{key}: Input should be a valid {types[key].__name__}")
+        limit = 255 if key == "comment" else 1024
+        if isinstance(value, str) and len(value) > limit:
+            sys.exit(f"[EINVAL] data.{key}: String should have at most {limit} characters")
+    if data.get("type", "COMMAND") not in ("COMMAND", "SCRIPT"):
+        sys.exit("[EINVAL] data.type: Input should be 'COMMAND' or 'SCRIPT'")
+    if data.get("when", "POSTINIT") not in ("PREINIT", "POSTINIT", "SHUTDOWN"):
+        sys.exit("[EINVAL] data.when: Input should be 'PREINIT', 'POSTINIT' or 'SHUTDOWN'")
+    if create and ("type" not in data or "when" not in data):
+        sys.exit("[EINVAL] data.type: Field required")
+    if data.get("type") == "COMMAND" and not data.get("command"):
+        sys.exit("[EINVAL] init_shutdown_script_create.command: This field is required")
+
 WRITES = pathlib.Path("/tmp/writes.log")
 
 
@@ -68,6 +93,7 @@ elif method in ("initshutdownscript.create", "initshutdownscript.update"):
     with WRITES.open("a") as log:
         log.write(" ".join([method, *args]) + "\n")
     data = json.loads(args[-1])
+    validate(data, method.endswith("create"))
     if method.endswith("create"):
         answer = {"script": "", "id": max([e["id"] for e in entries], default=0) + 1, **data}
         entries.append(answer)

@@ -2,9 +2,10 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { savedHost } from "@ha/ssh-public-keys"
 import path from "path"
 
-import { requirePveNext } from "./node"
+import { defaultNode, requirePveNext } from "./node"
 import { withOperatorIdentity } from "./operator-identity"
 
 /**
@@ -22,7 +23,7 @@ const run = async (
   requirePveNext(process.env, "deploy-gpu")
   logger.info("Preparing pve-next for the GPU passthrough")
 
-  const pveNextHost = await configurationApi.get("pve-next/host")
+  const pveNext = await savedHost(configurationApi, defaultNode)
   const rootPassword = await configurationApi.get("pve-next/password")
   const operatorKeys = await configurationApi.get("proxmox-ssh-key/public")
 
@@ -33,10 +34,10 @@ const run = async (
     "deploy",
     "gpu-passthrough.yml",
   )
-  await withOperatorIdentity(operatorKeys, pveNextHost, rootPassword, (login) =>
+  await withOperatorIdentity(operatorKeys, pveNext, rootPassword, (login) =>
     runPlaybook(
       playbook,
-      [pveNextHost],
+      [pveNext],
       // The operator key once one logs in, the password only before: the first run has
       // only the password, and once the playbook has run, root accepts keys only.
       login.vars,

@@ -2,6 +2,7 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
+import { savedHosts } from "@ha/ssh-public-keys"
 import path from "path"
 import { readDnsHosts } from "../src/dns-hosts"
 import deployObservability from "./deploy-observability"
@@ -10,15 +11,14 @@ const run = async (
   configurationApi: ConfigurationApi<Configuration>,
 ): Promise<void> => {
   logger.info("Deploying Pi-hole")
-  const ip = await configurationApi.get("pihole/ip")
-  const ip2 = await configurationApi.get("pihole2/ip")
+  const hosts = await savedHosts(configurationApi, ["pihole", "pihole2"])
   const password = await configurationApi.get("pihole/password")
   const dhcpIp = await configurationApi.get("unifi/ip")
   const cidr = await configurationApi.get("tailscale/subnet-routes")
   const dnsHosts = await readDnsHosts(configurationApi)
 
   const deploymentPath = path.join(__dirname, "..", "src", "deployment")
-  await runPlaybook(path.join(deploymentPath, "index.yml"), [ip, ip2], {
+  await runPlaybook(path.join(deploymentPath, "index.yml"), hosts, {
     pihole_password: password,
     dhcpIp,
     cidr,

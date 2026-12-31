@@ -10,6 +10,7 @@ import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import { holdPort } from "@ha/configure-jest/src/hold-port"
 import { logger } from "@ha/logger"
+import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
 import {
   ChildProcess,
   execFileSync,
@@ -45,6 +46,7 @@ const available = hasPwsh && spawnSync(SSHD, ["-V"]).error === undefined
 const values: Record<string, string> = {
   "pve-node-2/hostname": "node-b",
   "pve-node-2/host": "192.0.2.12",
+  "pve-node-2/ssh-host-key": standInHostKey("pve-node-2"),
   "pve-next/host": "192.0.2.11",
 }
 const configurationApi = {
@@ -213,7 +215,7 @@ const lab = async () => {
   const trust = (hostKey: string) =>
     fs.writeFileSync(
       file("known_hosts"),
-      `[127.0.0.1]:${port} ${fs.readFileSync(file(`${hostKey}.pub`), "utf8")}`,
+      `127.0.0.1 ${fs.readFileSync(file(`${hostKey}.pub`), "utf8")}`,
     )
   trust("host")
 

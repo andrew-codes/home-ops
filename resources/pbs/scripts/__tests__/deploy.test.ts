@@ -53,6 +53,8 @@ const values: Record<string, string> = {
   "pbs-firstmate-ssh/public key": FIRSTMATE_KEY,
 }
 
+const PBS = { machine: "pbs", address: "10.2.0.50", hostKey: HOST_KEY }
+
 const configurationApi = () =>
   ({
     get: jest.fn(async (name: string) => {
@@ -75,7 +77,7 @@ beforeEach(() => {
       })),
   )
   delete process.env.PBS_ENABLE_NUT
-  delete process.env.PBS_REQUIRE_HOST_KEY
+  delete process.env.PBS_JOB
 })
 
 // Every file in the project, except these tests, which spell the values out.
@@ -101,11 +103,12 @@ describe("deploy", () => {
       .mock.calls[0]
     expect(keys).toEqual([ANDREW_KEY, FIRSTMATE_KEY])
     expect(methods).toBe("publickey")
-    expect(where).toEqual({ destination: "root@10.2.0.50" })
+    // The sign-in itself refuses any other host key; that is tested in @ha/ssh-public-keys.
+    expect(where).toEqual({ destination: "root@10.2.0.50", host: PBS })
     const [playbook, hosts, vars, privateKey] = (runPlaybook as jest.Mock).mock
       .calls[0]
     expect(playbook).toBe(path.join(__dirname, "..", "deploy.yml"))
-    expect(hosts).toEqual(["10.2.0.50"])
+    expect(hosts).toEqual([PBS])
     expect(privateKey).toBeUndefined()
     expect(vars).toEqual({
       ansible_user: "root",
@@ -283,9 +286,11 @@ describe("deploy", () => {
 
   const withField = (field: string, value: string) => {
     const api = configurationApi()
-    ;(api.get as jest.Mock).mockImplementation(async (name: string) =>
-      name === field ? value : values[name],
-    )
+    ;(api.get as jest.Mock).mockImplementation(async (name: string) => {
+      if (name === field) return value
+      if (name in values) return values[name]
+      throw new Error(`could not find field ${name}`)
+    })
     return api
   }
 
@@ -326,39 +331,29 @@ describe("deploy", () => {
     },
   )
 
-  // Intent: a job has nobody at a terminal, so it signs in only to the machine holding the saved host key
-  // (review of 55c7ec002, pbs-unverified-host). The refusal itself, against a real sshd, is tested with
-  // withSshPublicKeyIdentities in @ha/ssh-public-keys.
-  it("signs in only to the saved host key when PBS_REQUIRE_HOST_KEY=1", async () => {
-    process.env.PBS_REQUIRE_HOST_KEY = "1"
+  // Intent: nothing the job starts may outlive it (review of 265d850c2, pbs-control-master-lifetime).
+  it("opens no shared connection in a job", async () => {
+    process.env.PBS_JOB = "1"
 
     await deploy(configurationApi())
 
-    const [, , , where] = (withSshPublicKeyIdentities as jest.Mock).mock
-      .calls[0]
-    expect(where).toEqual({
-      destination: "root@10.2.0.50",
-      hostKey: `${HOST_KEY} root@pbs`,
-    })
     const [, , vars] = (runPlaybook as jest.Mock).mock.calls[0]
-    // Nothing the job starts may outlive it (review of 265d850c2, pbs-control-master-lifetime).
     expect(vars.ansible_ssh_args).toBe(
       "-F /dev/null -C -o ControlMaster=no -o ControlPath=none",
     )
   })
 
   it.each([
-    ["blank", " "],
-    ["not a key", "SHA256:x"],
+    ["blank", " ", "scripts/bin/save-host-key pbs"],
+    ["not a key", "SHA256:x", "pbs/ssh-host-key"],
   ])(
-    "stops before the play when the required host key is %s",
-    async (_case, key) => {
-      process.env.PBS_REQUIRE_HOST_KEY = "1"
-
+    "signs in nowhere when the saved host key is %s",
+    async (_case, key, why) => {
       await expect(deploy(withField("pbs/ssh-host-key", key))).rejects.toThrow(
-        "pbs/ssh-host-key",
+        why,
       )
 
+      expect(withSshPublicKeyIdentities).not.toHaveBeenCalled()
       expect(runPlaybook).not.toHaveBeenCalled()
     },
   )

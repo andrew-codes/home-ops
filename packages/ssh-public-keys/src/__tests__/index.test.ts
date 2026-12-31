@@ -321,7 +321,12 @@ test("joinSshPublicKeys joins with newlines", () => {
 })
 
 describe("withSshPublicKeyIdentities", () => {
-  const destination = { destination: "root@target" }
+  const destination = {
+    destination: "root@target",
+    host: { machine: "target", address: "target", hostKey: ED },
+    // Answers nothing, as a machine that is off: no test here looks its name up.
+    sshCommand: "true",
+  }
   const keys = [`${ED} first`, RSA, ECDSA]
 
   // Intent: the captain's choice on HOO-5, "Try keys in separate connections before
@@ -390,8 +395,9 @@ describe("withSshPublicKeyIdentities", () => {
     )
     expect(during).toEqual(before)
     expect(identity.ansibleVars).toEqual({
+      ansible_host_key_checking: "true",
       ansible_ssh_common_args: identity.sshCommonArgs,
-      ansible_ssh_executable: "ssh",
+      ansible_ssh_executable: "true",
       ansible_ssh_args: "-C -o ControlMaster=auto -o ControlPersist=60s",
       ansible_ssh_extra_args: "",
       ansible_sftp_extra_args: "",
@@ -471,7 +477,7 @@ describe("withSshPublicKeyIdentities", () => {
               client.write(Buffer.from([0, 0, 0, 1, 11]))
             })
           },
-          { destination: "root@target", sshCommand: ssh },
+          { ...destination, sshCommand: ssh },
         )
         expect([...reply]).toEqual(expected)
       } finally {

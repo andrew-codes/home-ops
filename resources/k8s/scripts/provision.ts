@@ -2,7 +2,11 @@ import { runPlaybook } from "@ha/ansible"
 import type { ConfigurationApi } from "@ha/configuration-api"
 import type { Configuration } from "@ha/configuration-workspace"
 import * as terraform from "@ha/terraform"
-import { ansibleKeyList } from "@ha/ssh-public-keys"
+import {
+  ansibleKeyList,
+  checkHostKeys,
+  saveRebuiltHostKey,
+} from "@ha/ssh-public-keys"
 import path from "path"
 import deploy from "./deploy"
 import { nodeHostname } from "./node"
@@ -45,6 +49,7 @@ const run = async (
     terraformVars,
   } = await vmSettings(configurationApi)
   const guestId = vmGuestId(terraformVars)
+  await checkHostKeys([pveNextHost, vmNodeHost])
 
   // Terraform would plan to move the running VM to its target node, and the provider does that as a
   // live migration. Refuse until move-node has moved the VM there, so the apply never does it. With
@@ -85,7 +90,13 @@ const run = async (
 
   await terraform.applyPlan(plan, terraformVars, provisionDir, dataDir)
 
-  await runPlaybook(path.join(provisionDir, "provision.yml"), [ip], {})
+  await runPlaybook(
+    path.join(provisionDir, "provision.yml"),
+    // The play runs on this computer and only waits until the VM's SSH port answers.
+    { playChecks: [ip] },
+    {},
+  )
+  await saveRebuiltHostKey("k8s-main", vmNodeHost)
 
   await deploy(configurationApi, context, options)
 }
