@@ -61,7 +61,7 @@ class Checks(unittest.TestCase):
         self.env = dict(os.environ, PATH='/lab/bin:/usr/local/bin:/usr/bin:/bin', PYTHONPATH='/lab', FAKE_NET='1', OPEN_PORT=str(self.server.getsockname()[1]), CLOSED_PORT=str(self.closed), STATE=str(self.path), SSH_AUTH_SOCK=str(self.path / 'agent'), CI_MACBOOK_IPS='10.9.0.20,10.9.0.5', TMPDIR=str(self.path / 'private-tmp'))
         self.env.pop('FAIL', None)
         self.env.pop('OP_SERVICE_ACCOUNT_TOKEN', None)
-        self.input = json.dumps({'host': '10.0.0.1', 'username': 'fixture', 'password': 'standin-password-value', 'k8s': '10.0.0.4', 'nodeHost': '10.0.0.5', 'nodeName': 'fixture-node'}).encode() + b'\n'
+        self.input = json.dumps({'host': '10.0.0.1', 'username': 'fixture', 'password': 'standin-password-value', 'k8s': '10.0.0.4', 'nodeHost': '10.0.0.5', 'nodeName': 'fixture-node', 'pveNext': '10.0.0.6', 'nas': '10.0.0.7'}).encode() + b'\n'
 
     def run_case(self, fail=None):
         env = dict(self.env)
@@ -213,13 +213,11 @@ class Checks(unittest.TestCase):
     def test_failures_stop_and_leave_no_pod(self):
         named = {
             'pin': 'reading the router: A required step failed',
-            'router-unproven': 'reading the router: Dynamic forwarding settings are incomplete',
-            'router-incomplete': 'reading the router: The router forward list reply is incomplete',
+            'router-unproven': 'reading the router: Router plan did not pass',
+            'router-incomplete': 'reading the router: The router verification step did not complete',
             'router-private': 'reading the router: The router gave no recognised reason',
             'router-shape': 'reading the router: Router output is invalid',
-            'unhashable-forward': 'building the target list',
-            'missing-ci': 'building the target list: Required network anchors are missing or ambiguous',
-            'wan-ipv6': 'building the target list: IPv6 is not ruled out on the WAN record',
+            'discovery': 'building the target list: router: it does not answer from this computer, so its silence would prove nothing',
             'pod-wait': 'running the runner pod check: Runner probe pod did not become ready',
             'control-before': 'running the control check before the host check: An SSH observation is unproven',
             'host-shape': 'running the CI host check',
@@ -227,8 +225,7 @@ class Checks(unittest.TestCase):
             'control-after': 'running the control check after the host check: An SSH observation is unproven',
         }
         next_step = {
-            'pin': 'ci get', 'router-unproven': 'ci get', 'router-incomplete': 'ci get', 'router-private': 'ci get', 'router-shape': 'ci get', 'unhashable-forward': 'ci get', 'host-shape': 'ssh-control-after', 'wan-ipv6': 'ci get', 'udp': 'ci get', 'discovery': 'ci get',
-            'missing-storage': 'ci get', 'missing-ci': 'ci get', 'ambiguous-wan': 'ci get', 'ambiguous-forward': 'ci get',
+            'pin': 'ci get', 'router-unproven': 'ci get', 'router-incomplete': 'ci get', 'router-private': 'ci get', 'router-shape': 'ci get', 'host-shape': 'ssh-control-after', 'discovery': 'ci get',
             'template': 'ci create', 'pod-create': 'ci wait', 'lost-ack': 'ci wait',
             'pod-wait': 'ci attach', 'interrupt': 'ci attach', 'terminate': 'ci attach',
             'pod-attach': 'ssh-control-before', 'cleanup': 'ssh-control-before', 'interrupt-delete': 'ssh-control-before', 'control-before': 'ssh-host',
@@ -242,8 +239,6 @@ class Checks(unittest.TestCase):
                     self.assertIn('Isolation is unproven; failed while %s.\n' % named[mode], p.stdout.decode())
                 self.assertNotIn('Traceback', p.stdout.decode())
                 self.assertNotIn('standin-private-name', p.stdout.decode())
-                if mode == 'udp':
-                    self.assertIn('UDP', p.stdout.decode())
                 if mode in {'cleanup', 'pod-create', 'lost-ack', 'interrupt-delete'}:
                     self.assertIn('cleanup is unconfirmed', p.stdout.decode())
                 if mode == 'python-missing':
@@ -255,64 +250,6 @@ class Checks(unittest.TestCase):
                 self.assertFalse((self.path / 'evidence/isolation-result.txt').exists())
                 if mode in next_step:
                     self.assertNotIn(next_step[mode], (self.path / 'log').read_text().splitlines())
-    # The target list is built only for one enabled WAN record whose group and IPv6
-    # fields all say first WAN group and IPv6 off. Every combination of the five.
-    def test_only_a_ruled_out_wan_builds_a_target_list(self):
-        sys.path.insert(0, str(ROOT / 'infrastructure/base/arc/isolation-job'))
-        self.addCleanup(sys.path.pop, 0)
-        import inventory
-        routed = lambda name, subnet: {'name': name, 'purpose': 'corporate', 'enabled': True, 'ip_subnet': subnet, 'ipv6_interface_type': 'none'}
-        ruled_out = {'name': 'WAN', 'purpose': 'wan', 'enabled': True, 'wan_networkgroup': 'WAN', 'wan_type': 'dhcp', 'wan_type_v6': 'disabled'}
-
-        def build(*last, storage={'name': 'Storage', 'purpose': 'vlan-only', 'enabled': True}):
-            return inventory.build({'dynamic_forwards_excluded': True, 'forwards': [], 'clients': [{'ip': '10.0.0.42'}],
-                'health': [{'subsystem': 'wan', 'wan_ip': '8.8.8.8'}],
-                'networks': [routed('Home', '10.0.0.1/8'), storage, routed('CI', '192.168.50.1/24'), *last],
-                'storage_subnet': '172.16.0.0/24', 'storage_nas_address': '172.16.0.2', 'storage_node_address': '172.16.0.3', 'router_storage_range': '172.16.0.0/24'}, lambda *_: True)
-
-        cases = itertools.product((True, False, None), ('WAN', 'WAN2', None), ('disabled', 'dhcpv6', None), (None, 'WAN', 'WAN2'), (None, 'none', 'pd'), (None, 'dhcp', 'static', 'pppoe', 'dslite', 'disabled'))
-        for enabled, group, ipv6, lan_group, lan_ipv6, ipv4 in cases:
-            fields = {'enabled': enabled, 'wan_networkgroup': group, 'wan_type_v6': ipv6, 'networkgroup': lan_group, 'ipv6_interface_type': lan_ipv6, 'wan_type': ipv4}
-            wan = {'name': 'WAN', 'purpose': 'wan', **{key: value for key, value in fields.items() if value is not None}}
-            if enabled is not True:
-                expected = 'not marked enabled'
-            elif group != 'WAN' or lan_group == 'WAN2':
-                expected = 'first WAN group'
-            elif ipv6 != 'disabled' or lan_ipv6 == 'pd':
-                expected = 'IPv6 is not ruled out on the WAN'
-            elif ipv4 not in ('dhcp', 'static', 'pppoe'):
-                expected = 'not a plain IPv4 connection'
-            else:
-                expected = None
-            with self.subTest(**fields):
-                if expected:
-                    with self.assertRaisesRegex(inventory.Unproven, expected):
-                        build(wan)
-                else:
-                    self.assertTrue(build(wan)[0]['targets'])
-        others = [({**ruled_out, 'name': 'WAN2', 'enabled': False, 'wan_networkgroup': 'WAN2'}, 'not marked enabled'),
-                  ({'name': 'Remote', 'purpose': 'remote-user-vpn', 'enabled': False}, 'purpose is unsupported')]
-        # A row whose fields give it a role its purpose denies, enabled or not.
-        for enabled in (True, False):
-            lan = {**routed('Second', '10.1.0.1/24'), 'enabled': enabled}
-            others += [({**lan, 'wan_networkgroup': 'WAN2'}, 'not a WAN reports WAN settings'),
-                       ({**lan, 'wan_type': 'dhcp'}, 'not a WAN reports WAN settings'),
-                       ({**lan, 'wan_type_v6': 'dhcpv6'}, 'not a WAN reports WAN settings'),
-                       ({**lan, 'vpn_type': 'wireguard-server'}, 'reports a VPN type')]
-        storage = {'name': 'Storage', 'purpose': 'vlan-only', 'enabled': True}
-        for kind, refused in ((None, False), ('none', False), ('disabled', False), ('pd', True), ('static', True)):
-            with self.subTest(storage_ipv6=kind):
-                row = storage if kind is None else {**storage, 'ipv6_interface_type': kind}
-                if refused:
-                    with self.assertRaisesRegex(inventory.Unproven, 'IPv6 cannot be ruled out on the storage network'):
-                        build(ruled_out, storage=row)
-                else:
-                    self.assertTrue(build(ruled_out, storage=row)[0]['targets'])
-        for other, expected in others:
-            with self.subTest(second=other):
-                with self.assertRaisesRegex(inventory.Unproven, expected):
-                    build(ruled_out, other)
-
     # A refused input is reported as the job's input, not as the step before it.
     def test_a_refused_input_is_not_blamed_on_the_kubeconfig(self):
         code = 'import sys; sys.path.insert(0, sys.argv[1]); import job; job.step("reading the CI kubeconfig"); ' \

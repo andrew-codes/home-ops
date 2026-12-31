@@ -18,6 +18,8 @@ FIELDS = {
     'k8s': 'op://home-ops/k8s/ip',
     'nodeHost': 'op://home-ops/pve-node-2/host',
     'nodeName': 'op://home-ops/pve-node-2/hostname',
+    'pveNext': 'op://home-ops/pve-next/host',
+    'nas': 'op://home-ops/truenas/ip',
 }
 # The account's home as the system records it: the job's HOME goes with the run.
 STATE = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/state/home-ops/ci-isolation'

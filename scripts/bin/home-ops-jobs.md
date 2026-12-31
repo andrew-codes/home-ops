@@ -365,7 +365,6 @@ the next `deploy` puts the same signed build back.
 | `truenas:b2-restore`                         | no               | yes          |                                                                                       | yes        |
 | `mac-mini:deploy-crew-tools`                 | yes              | yes          |                                                                                       | no         |
 | `ci:network-isolation`                       | yes              | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | no         |
-| `ci:router-fields`                           | no               | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | yes        |
 | `mac-mini:verify`                            | no               | yes          |                                                                                       | yes        |
 | `<machine>:ssh-check`                        | no               | yes          |                                                                                       | yes        |
 | `k8s-main:iscsi-verify`                      | no               | yes          | `confirmed`, the cables are in (required)                                             | yes        |
@@ -437,7 +436,7 @@ normalization keeps only the key type and data, followed by a newline; comments 
 checksum. A missing or different key stops the job before it reads 1Password. The verification job needs no handoffs.
 A separate Windows setup follows; these Mac jobs create no Windows account or authorized key.
 
-The receipt holds the job, the revision, whether the job changes anything, its `--input` (`accepted` in its place for `ci:router-fields`, whose input is addresses), the stage,
+The receipt holds the job, the revision, whether the job changes anything, its `--input`, the stage,
 the `FIELD` (`item/field`, or a kept value's variable), `TOOL` or `FILE` that stopped it, if one did, and the exit status. It is an unsigned log written by the same user, not proof against tampering;
 Infinitary records the approval and use separately.
 
@@ -515,25 +514,19 @@ These jobs take [`resources/windows-ci`](../../resources/windows-ci/README.md) f
 proven one. No job does what comes before them. In Andrew's Terminal, first do steps 1 to 3 of the
 [run order](../../resources/windows-ci/README.md#run-order): the CI network, then `pve:deploy` and its
 read-back that the nightly backup leaves VM `30400` out, then the product key. `provision` changes things
-through `pve-next`, so it stays there too, as do two steps after it:
+through `pve-next`, so it stays there too, as does one step after it:
 
 1. `OP_VAULT=home-ops yarn nx run resource-windows-ci:provision --diskStorage=<storage>`.
 2. [`set-up-firstmate-keys`](#firstmates-own-keys), so that `windows-ci-firstmate-ssh` holds the VM's key and
    `k8s-main` has the probe's `storage-check` login.
    Run it before the first `deploy`: it skips the VM once a clean snapshot exists.
-3. [`build-probe-inventory`](build-probe-inventory) builds the probe's target list and saves it as
-   `windows-ci/probe-inventory`. Run it from a clone of `main`, after step 2, because it reads the router as
-   [`ci:network-isolation`](../../infrastructure/base/arc/isolation-job/README.md) does, and the router's rules admit
-   firstmate only once `set-up-firstmate-keys` has run. It needs `yarn`, and `CI_MACBOOK_IPS` where this computer
-   reaches the router over Tailscale. Run it again after a change to the home network.
-   [What the list holds](../../resources/windows-ci/README.md#the-probes-target-list) says which targets it takes
-   and when it saves nothing.
 
 Then the jobs, in this order, each with
 `scripts/bin/with-home-ops-secrets --revision <full-commit-id> --receipt <absolute-new-receipt-path>` and:
 
 | Order | Arguments                                                     | Go on only with `OK` on the receipt, and                                                    |
 | ----- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| 3     | `--job unifi:ci-verify --input <addresses>`                   | the router's CI block rules read back. The probe does not read the router                   |
 | 4     | `--job windows-ci:router-mac --output <path>`                 | one `ROUTER_MAC=` line in the output                                                        |
 | 5     | `--job windows-ci:deploy`                                     | a `NOTE=Saved the snapshot` line. A watchdog note says why it cancelled                     |
 | 6     | `--job windows-ci:deploy-reset --input <MAC>`                 | a `NOTE=The reset service is installed` line                                                |

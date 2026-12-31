@@ -125,16 +125,11 @@ def items():
         found[second + "-firstmate-ssh"].update({"public key": second_public, "private key": second_private})
     found["arc-github-app"] = {"github_app_id": "400400", "github_app_installation_id": "50050050",
                                "github_app_private_key": APP_KEY_TEXT}
-    found["windows-ci"] = {"probe-inventory": INVENTORY}
+    found["home-gateway"] = {"ip": "100.64.0.9"}
     return vaults
 
 
 APP_KEY_TEXT = "-----BEGIN RSA PRIVATE KEY-----\nU3RhbmQtaW4gQXBwIGtleSB0aGF0IG9wZW5zIG5vdGhpbmc\n-----END RSA PRIVATE KEY-----\n"
-INVENTORY = json.dumps({"home_ranges": ["192.0.2.0/24"], "router_addresses": ["192.0.2.1"], "forwards": [],
-                        "targets": [{"kind": "home", "address": "192.0.2.77", "port": 22},
-                                    {"kind": "router", "address": "192.0.2.1", "port": 443}],
-                        "public": {"address": "198.51.100.7", "port": 443}}, separators=(",", ":"))
-
 OP = r'''#!/usr/bin/python3 -I
 import json, os, sys, time
 argv = sys.argv[1:]
@@ -597,14 +592,6 @@ class WindowsCiJobs:
                                  APP_KEY_TEXT if job == "windows-ci:deploy-reset" else None)
                 fetched = any(words[0] == "read" and "github_app_private_key" in words[-1] for words in self.calls())
                 self.assertEqual(fetched, job == "windows-ci:deploy-reset")
-
-    def test_requested_the_probe_gets_the_inventory_as_a_private_file_and_leaves_no_copy(self):
-        receipt, child = self.run_windows("windows-ci:probe")
-        [argument] = [word for word in child["argv"] if word.startswith("--inventory=")]
-        path = argument.split("=", 1)[1]
-        self.assertEqual(child["handed"]["--inventory"], INVENTORY + "\n")
-        self.assertFalse(os.path.exists(path))
-        self.assertNotIn("192.0.2.77", json.dumps(receipt) + json.dumps(child["argv"]) + json.dumps(child["env"]))
 
     def test_requested_the_guest_connection_count_outlasts_the_run(self):
         paths = []
@@ -1290,8 +1277,7 @@ class Jobs(WindowsCiJobs, Harness):
 
 
 # HOO-1144: the seven Windows CI jobs of HOO-795, "approved from the phone", with "both the node and guest keys"
-# loaded "safely, both host keys pinned, the App key given only to deploy-reset, the probe inventory's source and
-# private handoff". Each runs by the committed entry on firstmate's platform.
+# loaded "safely, both host keys pinned, the App key given only to deploy-reset". Each runs by the committed entry on firstmate's platform.
 
 
 if __name__ == "__main__":
