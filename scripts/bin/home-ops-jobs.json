@@ -1147,8 +1147,7 @@
       "op://home-ops/proxmox-firstmate-ssh/private key?ssh-format=openssh",
       "op://home-ops/windows-ci-firstmate-ssh/private key?ssh-format=openssh",
       "op://home-ops/k8s-main-storage-firstmate-ssh/private key?ssh-format=openssh"
-    ],
-    "args": ["--inventory={file:inventory}"]
+    ]
   },
   "windows-ci:verify": {
     "changes": false,

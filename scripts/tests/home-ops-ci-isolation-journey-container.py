@@ -145,6 +145,22 @@ while True:
 """
 
 
+def run(*command, **options):
+    return subprocess.run(command, check=True, capture_output=True, text=True, **options).stdout
+
+
+def start_sshd(name, address, host_key, forced):
+    """OpenSSH's own server as one machine, which lets in only what that machine's authorized_keys holds."""
+    key = harness.FIXTURE / (name + "_host_key")
+    key.write_text(host_key)
+    key.chmod(0o600)
+    config = harness.FIXTURE / (name + "_sshd_config")
+    config.write_text("ListenAddress %s\nHostKey %s\nAuthorizedKeysFile %s\nPidFile /run/sshd/%s.pid\n"
+                      "PasswordAuthentication no\nLogLevel VERBOSE\nStrictModes no\nForceCommand %s\n"
+                      % (address, key, harness.FIXTURE / (name + "_authorized_keys"), name, forced))
+    run("/usr/sbin/sshd", "-f", str(config), "-E", str(harness.FIXTURE / (name + "_sshd.log")))
+
+
 class Journey(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
