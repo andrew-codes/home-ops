@@ -737,6 +737,8 @@ class DiskSync(SentToTheNode):
                 if killed:
                     running.kill()
                     running.wait()
+                    # With the drive still open, no other one can get its path.
+                    self.assertTrue(self.drive.holders())
                     self.assertEqual(tries(), "Operation not permitted")
                 self.assertEqual(self.drive.used()[0][:6], b"label\0")
                 go.touch()
