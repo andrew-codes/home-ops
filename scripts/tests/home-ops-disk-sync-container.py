@@ -833,6 +833,7 @@ class DiskSync(SentToTheNode):
 
             def create(words, **_):
                 opened.pop(0)  # The program closed the first of its two files before this.
+                ran.touch()
                 return subprocess.CompletedProcess(words, 0, "")
             os.pwrite(writer.fileno(), b"somebody's file", PLACE + 40 * MIB)
             with mock.patch.object(NODE, "hold", then_the_writer_closes), (
