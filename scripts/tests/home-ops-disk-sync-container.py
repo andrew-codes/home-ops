@@ -549,7 +549,8 @@ class DiskSync(SentToTheNode):
         for what, hangs in (("python3", False), ("ssh", False), ("python3", True)):
             with self.subTest(what, hangs=hangs):
                 self.fit_another()
-                job = self.start_writing({"SLOW": "%d:9999:%d" % ((20, 900000000) if hangs else (1, 1000))})
+                # Flush 2 is that of the first record, so a drive that hangs does so before the job is ended.
+                job = self.start_writing({"SLOW": "2:9999:%d" % (900000000 if hangs else 1000)})
                 ended = time.monotonic()
                 if what == "python3":
                     job.kill()
