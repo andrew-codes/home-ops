@@ -19,13 +19,13 @@ import itertools
 import json
 import pathlib
 import random
+import signal
 import socket
 import re
 import sys
 import tempfile
 import threading
 import time
-import types
 import unittest
 import urllib.error
 import urllib.parse
@@ -45,6 +45,9 @@ ME, OWNER, FRIEND, GROUP = "job-account", "owner-account", "friend-account", "re
 ADDRESS = "10.44.7.9"
 WORD = "Quillfeather"
 SECRETS = (ADDRESS, WORD, TOKEN)
+
+# The job stops a read with SIGALRM, which native Windows lacks. It runs only on Linux.
+stops_reads = unittest.skipUnless(hasattr(signal, "SIGALRM"), "needs SIGALRM")
 
 
 def now():
@@ -80,6 +83,8 @@ class Site:
         self.clock, self.arrivals = None, []
         # The pause before each byte of an answer to a call, in real seconds.
         self.drips = {}
+        # The pause before a call is answered, in real seconds.
+        self.delays = {}
         self.words = [WORD]
         self.error = f"could not render {ADDRESS}"
         self.accepted = []
@@ -312,6 +317,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if dropped in ("unanswered", "garbled"):
             self.close_connection = True
             return
+        time.sleep(site.delays.get((self.command, url.path), 0))
         status, answer = site.answer(self.command, url.path, query, json.loads(data) if data else None)
         if isinstance(answer, bytes):
             # A download is a redirect to a media host.
@@ -335,10 +341,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         pause = self.server.role == "api" and self.server.site.drips.get((self.command, urllib.parse.urlsplit(self.path).path))
         if pause and status == 200:
-            for byte in content:
-                time.sleep(pause)
-                self.wfile.write(bytes([byte]))
-                self.wfile.flush()
+            with contextlib.suppress(ConnectionError):  # The job stops a read by closing its connection.
+                for byte in content:
+                    time.sleep(pause)
+                    self.wfile.write(bytes([byte]))
+                    self.wfile.flush()
             return
         if dropped:
             self.close_connection = True
@@ -1558,6 +1565,7 @@ class Watching(Case):
         self.assertEqual(docs_watch.seconds_left("docs-watch-29979009"), 0)  # A minute still to come.
 
     # Each byte arrives well inside the socket timeout, and the whole answer not inside the time kept for the read.
+    @stops_reads
     def test_a_slow_answer_to_the_read_after_a_wait_is_given_up(self):
         path = "/wiki/rest/api/user/current"
         api = docs_watch.Confluence(self.environment()["API_BASE"], EMAIL, TOKEN, 330)
@@ -1580,37 +1588,15 @@ class Watching(Case):
 
     def test_a_read_is_not_sent_again_once_its_time_has_passed(self):
         path = "/wiki/rest/api/user/current"
-        for slept_late, started_late in ((61, 0), (0, 61)):  # Of the 60 seconds kept for the read.
-            with self.subTest(slept_late=slept_late, started_late=started_late):
-                workers = []
+        api = docs_watch.Confluence(self.environment()["API_BASE"], EMAIL, TOKEN, 330)
+        self.clock.late = 61  # Of the 60 seconds kept for the read.
+        self.site.limits = {("GET", path): ["0"]}
+        with self.assertRaises(docs_watch.Unchecked):
+            api.get("the read", path)
+        self.assertEqual(self.site.sent("GET", path), 1)
+        self.assertTrue(api.refused)
 
-                class Worker(threading.Thread):
-                    def start(worker):
-                        self.clock.now += started_late
-                        workers.append(worker)
-                        super().start()
-
-                api = docs_watch.Confluence(self.environment()["API_BASE"], EMAIL, TOKEN, 330)
-                self.clock.late = slept_late
-                self.site.requests.clear()
-                self.site.limits = {("GET", path): ["0"]}
-                # Only the job's own threads: the stand-in starts one for each request.
-                with mock.patch.object(docs_watch, "threading", types.SimpleNamespace(Thread=Worker)), \
-                        self.assertRaises(docs_watch.Unchecked):
-                    api.get("the read", path)
-                self.assertEqual(len(workers), 1)
-                workers[0].join()  # So that anything it sends has arrived.
-                self.assertEqual(self.site.sent("GET", path), 1)
-                self.assertTrue(api.refused)
-
-    def test_an_answer_that_is_complete_only_after_the_cutoff_does_not_count(self):
-        def read():
-            self.clock.now += 2  # The caller wakes to an answer already there, a second past the cutoff.
-            return {}
-
-        with self.assertRaises(TimeoutError):
-            docs_watch.answer_by(self.clock.now + 1, read)
-
+    @stops_reads
     def test_a_read_sent_again_near_its_cutoff_has_only_what_is_left(self):
         path = "/wiki/rest/api/user/current"
         api = docs_watch.Confluence(self.environment()["API_BASE"], EMAIL, TOKEN, 330)
@@ -1621,6 +1607,29 @@ class Watching(Case):
             api.get("the read", path)
         self.assertLess(time.monotonic() - began, 3)  # The whole answer takes over 5 seconds.
         self.assertEqual(self.site.sent("GET", path), 2)
+
+    # Confluence answers the download's second read, with the redirect to the file, after the cutoff.
+    @stops_reads
+    def test_a_download_stopped_at_its_cutoff_goes_no_further(self):
+        path = "/wiki/rest/api/content/1/child/attachment/att5/download"
+        self.site.add("1", doc(paragraph("Backups.")))
+        self.site.pages["1"]["files"] = [{"id": "att5", "title": "notes.txt", "fileId": "f-5",
+                                          "version": {"number": 1}, "content": b"Backups run nightly."}]
+        api = docs_watch.Confluence(self.environment()["API_BASE"], EMAIL, TOKEN, 330)
+        self.clock.late = 119  # One of the 120 seconds kept for a download is left.
+        self.site.limits, self.site.delays = {("GET", path): ["0"]}, {("GET", path): 2}
+        with self.assertRaises(docs_watch.Unchecked):
+            api.call("the download", "GET", path + "?version=1", raw=True)
+        time.sleep(2)  # Past the answer the read no longer waits for.
+        self.assertEqual(self.site.sent("GET", "/download"), 2)  # Refused, then stopped: none at the media host.
+
+    @stops_reads
+    def test_a_read_sent_again_leaves_no_timer_behind(self):
+        path = "/wiki/rest/api/user/current"
+        api = docs_watch.Confluence(self.environment()["API_BASE"], EMAIL, TOKEN, 330)
+        self.site.limits = {("GET", path): ["0"]}
+        api.get("the read", path)
+        self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0, 0))
 
     def test_a_download_the_media_host_refuses_is_not_sent_again(self):
         self.site.add("1", doc(paragraph("Backups.")))

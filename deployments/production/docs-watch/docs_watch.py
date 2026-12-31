@@ -10,17 +10,17 @@ so no message carries an answer's body or an exception's text.
 """
 
 import base64
+import contextlib
 import datetime
 import hashlib
 import http.client
 import json
 import os
 import pathlib
-import queue
 import re
+import signal
 import ssl
 import sys
-import threading
 import time
 import urllib.error
 import urllib.parse
@@ -85,32 +85,34 @@ def seconds_left(job_name):
     return RUN_SECONDS - since if since >= 0 else 0
 
 
-def answer_by(cutoff, read):
-    """What `read` gives, or TimeoutError when it has not by `cutoff`, a time on the monotonic clock that a socket's
-    timeout does not hold it to. No read starts at or past the cutoff, and no answer counts that arrives after it. A
-    read given up goes on in its thread until the process ends, so only a read may come here."""
-    done = queue.Queue()
+class CutOff(BaseException):
+    """Raised by the timer. Not an OSError or an Exception, which the libraries catch on their way to try again."""
 
-    def work():
-        try:
-            # The thread may start late.
-            if time.monotonic() >= cutoff:
-                raise TimeoutError
-            done.put((True, read()))
-        except BaseException as error:  # Raised again by the caller.
-            done.put((False, error))
 
-    threading.Thread(target=work, daemon=True).start()
-    try:
-        answered, value = done.get(timeout=max(cutoff - time.monotonic(), 0))
-    except queue.Empty:
-        raise TimeoutError from None
-    # get() hands over an answer already queued, however late the caller wakes.
-    if time.monotonic() > cutoff:
+@contextlib.contextmanager
+def stopped_at(cutoff):
+    """Stops what runs inside at `cutoff`, a time on the monotonic clock that a socket's timeout does not hold a read to,
+    and raises TimeoutError; nothing runs once the cutoff has passed. The read is interrupted where it is, which closes
+    its connection. Needs the main thread and SIGALRM: native Windows has none, and the job runs only on Linux."""
+    left = cutoff - time.monotonic()
+    if left <= 0:
         raise TimeoutError
-    if answered:
-        return value
-    raise value
+    if not hasattr(signal, "SIGALRM"):
+        yield
+        return
+
+    def expire(signum, frame):
+        raise CutOff
+
+    previous = signal.signal(signal.SIGALRM, expire)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, left)
+        yield
+    except CutOff:
+        raise TimeoutError from None
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
 
 
 class Confluence:
@@ -164,7 +166,8 @@ class Confluence:
         cutoff = None
         for attempt in range(1, READ_ATTEMPTS + 1):
             try:
-                return send() if cutoff is None else answer_by(cutoff, send)
+                with contextlib.nullcontext() if cutoff is None else stopped_at(cutoff):
+                    return send()
             except urllib.error.HTTPError as error:
                 error.close()
                 # A download redirects to a media host, whose refusals are not Confluence's.
