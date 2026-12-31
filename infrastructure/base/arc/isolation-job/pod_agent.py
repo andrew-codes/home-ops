@@ -17,15 +17,24 @@ def main():
         for name in ('probe', 'inventory'):
             (path / name).write_bytes(base64.b64decode(data[name], validate=True))
         command = [sys.executable, str(path / 'probe'), 'pod', '--inventory', str(path / 'inventory'), '--out', str(path / 'result')]
-        result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
-        if result.returncode != 0:
-            print(json.dumps({'ok': False}), flush=True)
+        try:
+            result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        except subprocess.TimeoutExpired:
+            print(json.dumps({'ok': False, 'probe': 'timeout'}), flush=True)
             return 1
-        print(json.dumps({'ok': True, 'pod': base64.b64encode((path / 'result').read_bytes()).decode()}), flush=True)
-        return 0
+        if not (path / 'result').exists():
+            print(json.dumps({'ok': False, 'probe': 'error'}), flush=True)
+            return 1
+        record = (path / 'result').read_bytes()
+        seen = json.loads(record)
+        answer = {'ok': result.returncode == 0, 'targets': seen['targets'], 'github': seen['github']}
+        if answer['ok']:
+            answer['pod'] = base64.b64encode(record).decode()
+        print(json.dumps(answer), flush=True)
+        return 0 if answer['ok'] else 1
 if __name__ == '__main__':
     try:
         sys.exit(main())
-    except (OSError, ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
-        print(json.dumps({'ok': False}), flush=True)
+    except (OSError, ValueError, KeyError, TypeError):
+        print(json.dumps({'ok': False, 'probe': 'error'}), flush=True)
         sys.exit(1)

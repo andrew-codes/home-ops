@@ -34,6 +34,17 @@ The control and host commands embed the checked-in probe in their fixed command 
 
 A lost connection or a killed job can leave the probe pod behind, with its record, `evidence/pod-cleanup.json`. The pod's deadline, 5 minutes after it starts, has the cluster stop it, but the pod stays until it is deleted. While any record is kept, no run starts a check: it ends with `STAGE=JOB`, and its `job.log` names the record, the pod and its namespace. That holds until a reviewed job has removed the named pod and its record; no such job exists yet, and one is written when a pod is left. Until then, leave `C4_RUNNER_LINUX` as it is.
 
+A runner pod check that does not pass says which way, and `job.log` then holds one line for each target, by its
+number in the list above, with `open`, `refused`, `timeout` or `unproven`, and whether GitHub was reached:
+
+- a listed target answered the pod, or was not shown refused to it;
+- `github.com` was not reached;
+- the probe in the pod hit an error or timed out;
+- no complete answer came from `kubectl attach`.
+
+Once the pod is confirmed removed, the controls and the CI host check still run, so one run shows their verdicts
+too. The run fails all the same.
+
 The CI-host check captures its own TCP probes on their common interface. A target is blocked only when its probe is seen leaving, no response shows it was reached, the capture reports no drops, and a public control is seen in both directions before and after. An XDP attachment, missing capture or unreadable check leaves isolation unproven. Runner-pod observations are separate.
 
 ## Rehearsal

@@ -195,7 +195,12 @@ def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host
     print('Router CI rules read back. Targets:', len(inv['targets']), flush=True)
     probe = PROBE.read_bytes()
     step('running the runner pod check')
-    pod = runner.run(KUBECTL, str(CI_CONFIG), ROOT, HERE / 'pod_agent.py', payload, probe, evidence)
+    pod_failure = None
+    try:
+        pod = runner.run(KUBECTL, str(CI_CONFIG), ROOT, HERE / 'pod_agent.py', payload, probe, evidence)
+    except runner.NotPassed as error:
+        # The controls and the host check only read, so one run shows their verdicts too. The run still fails.
+        pod, pod_failure = None, error
     step('running the control check before the host check')
     before = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-before', 'inventory': b64(payload)}, agentsock, control_identity, control_hosts)
     print('Host capture limit: driver and pre-socket receive filtering remain unproven.')
@@ -203,6 +208,10 @@ def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host
     host = ssh('host_agent.py', ci_address(), {'inventory': b64(payload), 'before': b64(before)}, agentsock, host_identity, host_hosts)
     step('running the control check after the host check')
     after = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-after', 'inventory': b64(payload), 'before': b64(before), 'host': b64(host)}, agentsock, control_identity, control_hosts)
+    if pod_failure:
+        print('The CI host check and both controls passed.', flush=True)
+        step('running the runner pod check')
+        raise pod_failure
     step('verifying the observations')
     with tempfile.TemporaryDirectory(prefix='ci-verify-') as temp:
         directory = Path(temp)

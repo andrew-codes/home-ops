@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 import sys
 
 state = Path(os.environ['STATE'])
@@ -38,6 +39,7 @@ if 'create' in args:
         (state / 'ci-pod').touch()
     (state / 'ci-created').write_text(pod['metadata']['name'])
     (state / 'ci-agent').write_text(pod['spec']['containers'][0]['command'][-1])
+    (state / 'ci-stdin-once').write_text(str(pod['spec']['containers'][0].get('stdinOnce', False)))
     (state / 'ci-deadline').write_text(str(pod['spec'].get('activeDeadlineSeconds')))
     sys.exit(1 if failure in {'pod-create', 'lost-ack'} else 0)
 if 'wait' in args:
@@ -48,8 +50,24 @@ if 'wait' in args:
 if 'attach' in args:
     if failure == 'pod-attach':
         sys.exit(1)
+    # containerd closes a pod's output when the piped input ends unless the pod asks for stdinOnce, and attach
+    # then exits 0 with nothing, as a kind cluster showed.
+    if (state / 'ci-stdin-once').read_text() != 'True' or failure == 'pod-silent':
+        sys.exit(0)
+    if failure == 'pod-cut':
+        sys.stdout.write('{"ok": true, "pod": "eyJ')
+        sys.exit(0)
+    if failure == 'pod-error':
+        packet = json.loads(sys.stdin.readline())
+        packet['inventory'] = 'e30='
+        reading, writing = os.pipe()
+        os.write(writing, json.dumps(packet).encode() + b'\n')
+        os.close(writing)
+        os.dup2(reading, 0)
     os.environ['ROLE'] = 'pod'
-    os.execv(sys.executable, [sys.executable, '-u', '-c', (state / 'ci-agent').read_text()])
+    # Attach does not pass the container's exit code on.
+    subprocess.run([sys.executable, '-u', '-c', (state / 'ci-agent').read_text()])
+    sys.exit(0)
 if 'delete' in args:
     (state / 'ci-asked').write_text(args[args.index('pod') + 1])
     if failure == 'lost-ack':

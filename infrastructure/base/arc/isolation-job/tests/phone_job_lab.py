@@ -256,6 +256,12 @@ class Checks(unittest.TestCase):
             'router-number': 'reading the router: Router output is invalid',
             'discovery': 'building the target list: router: it does not answer from this computer, so its silence would prove nothing',
             'pod-wait': 'running the runner pod check: Runner probe pod did not become ready',
+            'pod-attach': 'running the runner pod check: No complete answer came from kubectl attach',
+            'pod-silent': 'running the runner pod check: No complete answer came from kubectl attach',
+            'pod-cut': 'running the runner pod check: No complete answer came from kubectl attach',
+            'pod-error': 'running the runner pod check: The probe in the pod hit an error',
+            'pod-answered': 'running the runner pod check: A listed target answered the runner pod',
+            'pod-github': 'running the runner pod check: github.com was not reached from the runner pod',
             'control-before': 'running the control check before the host check: An SSH observation is unproven',
             'host-shape': 'running the CI host check',
             'python-missing': 'running the CI host check: Python 3 is missing; the SSH observation is unproven',
@@ -265,10 +271,12 @@ class Checks(unittest.TestCase):
             'pin': 'ci get', 'router-unproven': 'ci get', 'router-incomplete': 'ci get', 'router-private': 'ci get', 'router-rules': 'ci get', 'router-shape': 'ci get', 'router-number': 'ci get', 'host-shape': 'ssh-control-after', 'discovery': 'ci get',
             'template': 'ci create', 'pod-create': 'ci wait', 'lost-ack': 'ci wait',
             'pod-wait': 'ci attach', 'interrupt': 'ci attach', 'terminate': 'ci attach',
-            'pod-attach': 'ssh-control-before', 'cleanup': 'ssh-control-before', 'lingers': 'ssh-control-before', 'interrupt-delete': 'ssh-control-before', 'control-before': 'ssh-host',
+            'cleanup': 'ssh-control-before', 'lingers': 'ssh-control-before', 'interrupt-delete': 'ssh-control-before', 'control-before': 'ssh-host',
             'before': 'ssh-host', 'ssh': 'ssh-control-after', 'python-missing': 'ssh-control-after', 'target-answer': 'ssh-control-after',
         }
-        for mode in (*next_step, 'control-after', 'after', 'verify'):
+        # A pod answer that does not pass fails the run, and still lets the read-only checks report.
+        checked_anyway = ('pod-attach', 'pod-silent', 'pod-cut', 'pod-error', 'pod-answered', 'pod-github')
+        for mode in (*next_step, *checked_anyway, 'control-after', 'after', 'verify'):
             with self.subTest(mode=mode):
                 p = self.run_case(mode)
                 self.assertNotEqual(p.returncode, 0, p.stdout.decode(errors='replace'))
@@ -280,6 +288,15 @@ class Checks(unittest.TestCase):
                     self.assertIn('cleanup is unconfirmed', p.stdout.decode())
                     # A create nobody acknowledged may still arrive, so an empty read does not show the pod gone.
                     self.assertNotIn('confirmed removed', p.stdout.decode())
+                if mode in checked_anyway:
+                    self.assertIn('ssh-control-after', (self.path / 'log').read_text().splitlines())
+                    self.assertIn('The CI host check and both controls passed.', p.stdout.decode())
+                    self.assertIn('Runner probe pod confirmed removed.', p.stdout.decode())
+                if mode == 'pod-answered':
+                    self.assertIn('Target 1: open from a runner pod', p.stdout.decode())
+                if mode == 'pod-github':
+                    self.assertIn('Target 1: refused from a runner pod', p.stdout.decode())
+                    self.assertIn('GitHub: not reached from a runner pod', p.stdout.decode())
                 if mode == 'python-missing':
                     self.assertIn('Python 3 is missing', p.stdout.decode())
                 elif mode == 'target-answer':
