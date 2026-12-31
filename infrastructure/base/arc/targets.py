@@ -39,11 +39,6 @@ class Unproven(Exception):
     """A list could not be built. Its words name the target, never its address."""
 
 
-def names(windows):
-    """The 1Password values one probe's list is built from."""
-    return [name for _, name, _ in (ROUTER, *HOME, *(WINDOWS_ONLY if windows else ())) if '/' in name]
-
-
 def reachable(address, port):
     try:
         with socket.create_connection((address, port), timeout=2):
@@ -77,9 +72,8 @@ def address_of(label, value):
 def build(values, storage, windows=False, answers=reachable):
     """The list probe.py reads, from `values` by 1Password name and the pinned storage facts. Every named target
     is on it, or there is no list."""
-    wanted = [(entry, 'router') for entry in (ROUTER,)] + [(entry, 'home') for entry in HOME]
-    if windows:
-        wanted += [(entry, 'home') for entry in WINDOWS_ONLY]
+    home = (*HOME, *WINDOWS_ONLY) if windows else HOME
+    wanted = [(ROUTER, 'router'), *((entry, 'home') for entry in home)]
     targets, ranges, routers, seen = [], [], [], set()
     for (label, name, ports), kind in wanted:
         address = address_of(label, values.get(name))
@@ -91,7 +85,10 @@ def build(values, storage, windows=False, answers=reachable):
         if port is None:
             raise Unproven('%s: it does not answer from this computer, so its silence would prove nothing' % label)
         targets.append({'kind': kind, 'address': address, 'port': port})
-        (routers.append(address) if kind == 'router' else ranges.append(address + '/32'))
+        if kind == 'router':
+            routers.append(address)
+        else:
+            ranges.append(address + '/32')
     # The computer that builds the list is not on the storage network: k8s-main shows this one answers.
     targets.append({'kind': 'home', 'address': storage['storage_nas_address'], 'port': 3260})
     ranges.append(storage['storage_subnet'])
