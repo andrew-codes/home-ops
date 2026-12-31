@@ -88,13 +88,17 @@ suite("the Mac mini deploy-part target", () => {
   // full deploy, because it stops while the Mac has neither Xcode nor its archive.
   it("lists only the Unreal Engine tasks and ends the full deploy with the same tasks", () => {
     const unrealTasks = [
+      "Read which Xcode is there",
       "Look for the Epic Games Launcher",
       "Install the Epic Games Launcher",
       "Look for this version of Xcode",
+      "Look for the command line tools",
+      "Require the command line tools",
       "Look for the Xcode archive",
       "Require the Xcode archive on the Mac",
       "Read who signed the Xcode archive",
       "Require Apple's own signature on the Xcode archive",
+      "Make a folder to expand Xcode in",
       "Expand the Xcode archive",
       "Read the version in the Xcode archive",
       "Require the planned version in the Xcode archive",
@@ -103,6 +107,7 @@ suite("the Mac mini deploy-part target", () => {
       "Accept Xcode's license",
       "Do Xcode's first launch",
       "Select Xcode",
+      "Remove the Xcode that was replaced",
       "Look for a Metal compiler that works",
       "Download the Metal toolchain",
       "Require the Metal toolchain downloaded in time",

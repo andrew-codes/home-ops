@@ -44,8 +44,13 @@ const crewToolsStandIn = path.join(
 // instead, so the play's own PASS and FAIL logic runs on realistic output without a Mac.
 const operatorKey =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOPERATORKEYONEXXXXXXXXXXXXXXXXXXXXXXXXXXXX firstmate"
+/** The command that the play itself runs for one of its readings. */
+const ownProbe = (name: string) =>
+  new RegExp(`^ {6}${name}: "?(.*?)"?$`, "m").exec(
+    readFileSync(playbook, "utf8"),
+  )?.[1] ?? "exit 64"
 const verify = (
-  readings: Record<string, Reading>,
+  readings: Record<string, Reading | string>,
   expectedKeys: string[] = [operatorKey],
   crewTools?: {
     missing?: string[]
@@ -57,10 +62,11 @@ const verify = (
   const directory = mkdtempSync(path.join(tmpdir(), "mac-mini-verify-"))
   try {
     const probes = Object.fromEntries(
-      Object.entries(readings).map(([name, { out, rc = 0 }]) => [
-        name,
-        `printf '%s' '${out.replace(/'/g, `'\\''`)}'; exit ${rc}`,
-      ]),
+      Object.entries(readings).map(([name, reading]) => {
+        if (typeof reading === "string") return [name, reading]
+        const { out, rc = 0 } = reading
+        return [name, `printf '%s' '${out.replace(/'/g, `'\\''`)}'; exit ${rc}`]
+      }),
     )
     // The crew tools' own checks run against stand-in programs, and only in the tests that read their rows.
     if (crewTools) {
@@ -513,6 +519,36 @@ suite("verify.yml", () => {
     expect(status).not.toBe(0)
     expect(failing(lines)).toEqual(rows)
   })
+
+  // Homebrew can list the launcher while its app folder is empty.
+  it("fails the launcher's row when its app has no program", () => {
+    const { lines } = verify(readings, undefined, undefined, [
+      ...everyUnrealTool.filter((word) => word !== "epic"),
+      "epic-empty",
+    ])
+    expect(failing(lines)).toEqual([launcherRow])
+  })
+
+  // A selected Xcode answers `xcode-select -p` and compiles, so the row for the command line tools must look at them.
+  it.each([
+    ["passes", [], []],
+    [
+      "fails",
+      ["no-command-line-tools"],
+      ["the Xcode command line tools are installed and compile"],
+    ],
+  ])(
+    "%s the command line tools by their own answer while Xcode is selected",
+    (_, words, rows) => {
+      const { lines } = verify(
+        { ...readings, clt: ownProbe("clt"), clt_works: ownProbe("clt_works") },
+        undefined,
+        undefined,
+        [...everyUnrealTool, ...words],
+      )
+      expect(failing(lines)).toEqual(rows)
+    },
+  )
 
   it("fails Xcode's row when another version is installed", () => {
     const { lines } = verify(readings, undefined, undefined, [

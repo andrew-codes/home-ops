@@ -252,7 +252,8 @@ class Journey(unittest.TestCase):
         # "The launcher writes a pinned known_hosts beside its empty job home": the account's own folder gets nothing.
         self.assertEqual({path.name: path.read_text() for path in ACCOUNT.iterdir()}, self.account)
         self.assertEqual(list(Path("/tmp").glob("hop*")), [])
-        return done.returncode, dict(line.split("=", 1) for line in receipt.read_text().splitlines())
+        lines = [line.split("=", 1) for line in receipt.read_text().splitlines()]
+        return done.returncode, {**dict(lines), "NOTE": [value for name, value in lines if name == "NOTE"]}
 
     def accepted(self):
         """The fingerprints of the keys the Mac let in."""
@@ -474,7 +475,8 @@ class Journey(unittest.TestCase):
                 self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
 
     # HOO-1600: "a reviewed job ... that firstmate can run", which takes "the .xip path as an input" and checks "that
-    # Apple signed it before expanding it".
+    # Apple signed it before expanding it". "A second run changes nothing." The receipt is all that a changing job
+    # returns, so its notes say what became of Xcode.
     def test_requested_the_deploy_sets_up_the_tools_for_unreal_engine_from_the_archive_its_input_names(self):
         BREW.unlink()
         BREW.symlink_to(UNREAL_STAND_IN)
@@ -484,9 +486,11 @@ class Journey(unittest.TestCase):
 
         archive.write_text("unsigned Xcode.app %s\n" % XCODE)
         code, receipt = self.run_job("mac-mini:deploy-unreal-tools", "--input", ARCHIVE, host_key=self.host_public)
-        self.assertEqual((code, receipt["STAGE"], receipt.get("NOTE")),
-                         (1, "JOB", "Stopped at - Require Apples own signature on the Xcode archive"), receipt)
-        self.assertEqual(CALLS.read_text(), "admin: brew install --cask epic-games\n")
+        none = "Xcode none, selected CommandLineTools"
+        self.assertEqual((code, receipt["STAGE"], receipt["NOTE"]),
+                         (1, "JOB", ["Stopped at - Require Apples own signature on the Xcode archive", "Before - " + none,
+                                     "After - " + none, "Changed - Epic Games Launcher"]))
+        self.assertEqual(CALLS.read_text(), "admin: brew reinstall --cask --force epic-games\n")
 
         archive.write_text("apple Xcode.app %s\n" % XCODE)
         code, receipt = self.run_job("mac-mini:deploy-unreal-tools", "--input", ARCHIVE, host_key=self.host_public)
@@ -499,6 +503,15 @@ class Journey(unittest.TestCase):
             "root: xcode-select --switch Xcode",
             "admin: xcodebuild -downloadComponent MetalToolchain",
         ])
+        now = "Xcode %s (folder %d), selected Xcode-app" % (XCODE.replace(".", "-"), (MAC / "Applications/Xcode.app").stat().st_ino)
+        self.assertEqual(receipt["NOTE"], ["Before - " + none, "After - " + now,
+                                           "Changed - Xcode, license, first launch, selection, Metal toolchain"])
+
+        archive.unlink()
+        code, receipt = self.run_job("mac-mini:deploy-unreal-tools", "--input", ARCHIVE, host_key=self.host_public)
+        self.assertEqual((code, receipt["STAGE"], receipt["NOTE"]),
+                         (0, "OK", ["Before - " + now, "After - " + now, "Changed - nothing"]))
+        self.assertEqual(CALLS.read_text(), "")
         fingerprint = run("ssh-keygen", "-lf", "-", input=self.job_public).split()[1]
         self.assertEqual(self.accepted(), {fingerprint})
 

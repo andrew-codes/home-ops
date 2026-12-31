@@ -4,32 +4,46 @@
 # called by, on the state in $UNREAL_TOOLS_STAND_IN:
 #   selected, license, first-launch, metal   the selected developer folder, and the Xcode version each was done for
 #   applications                             a link to the folder that stands for /Applications
+#   cask                                     there when Homebrew lists the launcher's cask
 #   calls                                    each command that changes the Mac or opens an archive, and who ran it
 #   stop-at                                  the start of a command line that fails here; with a file `hang`, it hangs
 #
-#   setup <root> [xcode=<version>] [license] [first-launch] [selected] [metal] [epic]   a Mac in that state
+#   setup <root> [xcode=<version>] [license] [first-launch] [selected] [metal] [epic]   a Mac in that state, with
+#     [replaced=<version>] an Xcode that a deploy moved aside, [epic-gone] or [epic-empty] a launcher that Homebrew
+#     lists while its app is gone or has no program, and [no-command-line-tools]
 #   archive <file> <apple|developer|unsigned> <app> <version>                           an .xip archive
 set -u
 S="${UNREAL_TOOLS_STAND_IN:-}"
 name="$(basename "$0")"
 self="$(readlink -f "$0")"
 
+make_plist() { # <app folder> <key> <value>
+  printf '<plist version="1.0"><dict>\n<key>%s</key>\n<string>%s</string>\n</dict></plist>\n' "$2" "$3" \
+    > "$1/Contents/Info.plist"
+}
 make_app() { # <app folder> <version>
   mkdir -p "$1/Contents/Developer/usr/bin"
   ln -s "$self" "$1/Contents/Developer/usr/bin/xcodebuild"
-  printf '<plist version="1.0"><dict>\n<key>CFBundleShortVersionString</key>\n<string>%s</string>\n</dict></plist>\n' "$2" \
-    > "$1/Contents/Info.plist"
+  make_plist "$1" CFBundleShortVersionString "$2"
 }
-version_of() { sed -n 's/^<string>\(.*\)<\/string>$/\1/p' "$1/Contents/Info.plist"; }
+make_launcher() { # <app folder>
+  mkdir -p "$1/Contents/MacOS"
+  make_plist "$1" CFBundleExecutable EpicGamesLauncher
+  ln -s "$self" "$1/Contents/MacOS/EpicGamesLauncher"
+}
+value_of() { sed -n "/<key>$2<\/key>/{n;s/^<string>\(.*\)<\/string>\$/\1/p;}" "$1/Contents/Info.plist"; }
+version_of() { value_of "$1" CFBundleShortVersionString; }
 
 if [ "$name $1" = "unreal-tools-stand-in.sh setup" ]; then
   root="$2"
   shift 2
-  mkdir -p "$root/state" "$root/bin" "$root/home" "$root/tmp" "$root/Applications" "$root/CommandLineTools"
+  mkdir -p "$root/state" "$root/bin" "$root/home/Library/Caches" "$root/tmp" "$root/Applications" \
+    "$root/CommandLineTools/usr/bin"
+  ln -s "$self" "$root/CommandLineTools/usr/bin/clang"
   ln -s "$root/Applications" "$root/state/applications"
   echo "$root/CommandLineTools" > "$root/state/selected"
   touch "$root/state/calls"
-  for program in brew pkgutil plutil sudo xcode-select xcrun xip; do
+  for program in brew mv pkgutil plutil softwareupdate sudo xcode-select xcrun xip; do
     [ -e "$root/bin/$program" ] || ln -s "$self" "$root/bin/$program"
   done
   # macOS's own python3 comes from the selected tools, and Ansible runs every task with it.
@@ -45,7 +59,11 @@ PYTHON
       xcode=*) version="${word#xcode=}"; make_app "$root/Applications/Xcode.app" "$version" ;;
       license | first-launch | metal) echo "$version" > "$root/state/$word" ;;
       selected) echo "$root/Applications/Xcode.app/Contents/Developer" > "$root/state/selected" ;;
-      epic) mkdir "$root/Applications/Epic Games Launcher.app" ;;
+      replaced=*) make_app "$root/Applications/.Xcode.app.replaced" "${word#replaced=}" ;;
+      epic) make_launcher "$root/Applications/Epic Games Launcher.app"; touch "$root/state/cask" ;;
+      epic-gone) touch "$root/state/cask" ;;
+      epic-empty) mkdir "$root/Applications/Epic Games Launcher.app"; touch "$root/state/cask" ;;
+      no-command-line-tools) rm -r "$root/CommandLineTools" ;;
       *) exit 64 ;;
     esac
   done
@@ -74,10 +92,21 @@ case "$name $*" in
     export UNREAL_TOOLS_ROOT=1
     while [ $# -gt 0 ]; do case "$1" in -u) shift 2 ;; -*) shift ;; *) break ;; esac; done
     exec "$@" ;;
-  "brew install --cask epic-games")
+  # Homebrew leaves a cask it lists as it is, also when its app is gone.
+  "brew install --cask epic-games" | "brew reinstall --cask --force epic-games")
     need admin
     record "$*"
-    mkdir "$S/applications/Epic Games Launcher.app" ;;
+    [ "$1" = reinstall ] || [ ! -e "$S/cask" ] || exit 0
+    rm -rf "$S/applications/Epic Games Launcher.app"
+    make_launcher "$S/applications/Epic Games Launcher.app"
+    touch "$S/cask" ;;
+  "mv "*) exec /bin/mv "$@" ;;
+  "softwareupdate -l") printf '* Label: Command Line Tools for Xcode 27.3-27.3\n' ;;
+  "softwareupdate -i Command Line Tools"*)
+    need root
+    record -i "$2"
+    mkdir -p "$S/../CommandLineTools/usr/bin"
+    ln -s "$self" "$S/../CommandLineTools/usr/bin/clang" ;;
   # The status lines macOS prints. A developer's package also exits 0.
   "pkgutil --check-signature "*)
     read -r signer _ < "$2" || exit 1
@@ -92,9 +121,9 @@ case "$name $*" in
     record --expand "$(basename "$2")"
     read -r _ app version < "$2"
     make_app "$PWD/$app" "$version" ;;
-  "plutil -extract CFBundleShortVersionString raw -o - "*)
+  "plutil -extract CFBundle"*" raw -o - "*)
     [ -e "$6" ] || { echo "$6: file does not exist or is not readable" >&2; exit 1; }
-    version_of "${6%/Contents/Info.plist}" ;;
+    value_of "${6%/Contents/Info.plist}" "$2" ;;
   "xcode-select -p") cat "$S/selected" ;;
   "xcode-select --switch "*)
     need root
@@ -102,11 +131,17 @@ case "$name $*" in
     record --switch "$(case "$2" in *Xcode.app*) echo Xcode ;; *) echo CommandLineTools ;; esac)"
     echo "$2" > "$S/selected" ;;
   # The tools of the command line tools need no license. Xcode's refuse until the license of that Xcode is accepted.
+  # DEVELOPER_DIR comes before the selected folder. A program that clang builds prints what its source gives to puts.
   "xcrun "*)
-    selected="$(cat "$S/selected")"
+    selected="${DEVELOPER_DIR:-$(cat "$S/selected")}"
     app="${selected%/Contents/Developer}"
     if [ "$app" = "$selected" ]; then
+      [ -d "$selected" ] || { echo "xcrun: error: invalid active developer path ($selected)" >&2; exit 1; }
       [ "$1" != --sdk ] || { echo 'xcrun: error: unable to find utility "metal", not a developer tool or in PATH' >&2; exit 72; }
+      [ "$1 ${2:-}" != "clang -o" ] || {
+        printf '#!/bin/sh\necho "%s"\n' "$(sed -n 's/.*puts("\([^"]*\)").*/\1/p' "$4")" > "$3"
+        chmod 755 "$3"
+      }
       exit 0
     fi
     version="$(version_of "$app")" || exit 1

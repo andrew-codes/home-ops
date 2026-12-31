@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
@@ -28,7 +29,7 @@ const setUp = [
   "root: xcode-select --switch Xcode",
 ]
 const everyCall = [
-  "admin: brew install --cask epic-games",
+  "admin: brew reinstall --cask --force epic-games",
   "admin: xip --expand Xcode.xip",
   "root: xcode-select --switch CommandLineTools",
   ...setUp,
@@ -58,12 +59,23 @@ const stateOf = (mac: Mac) => ({
   firstLaunch: read(mac, "state/first-launch"),
   metal: read(mac, "state/metal"),
   selected: path.relative(mac.root, read(mac, "state/selected") ?? ""),
-  epic: existsSync(path.join(mac.root, "Applications/Epic Games Launcher.app")),
-  leftOver: ["tmp", "home/Library/Caches"].flatMap((place) => {
-    const found = path.join(mac.root, place)
-    return existsSync(found) ? readdirSync(found) : []
-  }),
+  epic: existsSync(
+    path.join(
+      mac.root,
+      "Applications/Epic Games Launcher.app/Contents/MacOS/EpicGamesLauncher",
+    ),
+  ),
+  leftOver: ["tmp", "home/Library/Caches", "Applications"]
+    .flatMap((place) => {
+      const found = path.join(mac.root, place)
+      return existsSync(found) ? readdirSync(found) : []
+    })
+    .filter((name) => !["Xcode.app", "Epic Games Launcher.app"].includes(name)),
 })
+/** A folder that a deploy was expanding into when it was killed. */
+const killed = "home/Library/Caches/mac-mini-xcode.killed"
+const addKilled = (mac: Mac) =>
+  mkdirSync(path.join(mac.root, killed, "Xcode.app"), { recursive: true })
 const ready = {
   xcode: "27.3",
   license: "27.3",
@@ -92,10 +104,11 @@ suite("the unreal-tools part", () => {
     expect(stateOf(mac)).toEqual(ready)
   })
 
-  // Every state of Xcode that a deploy which stopped, or an older deploy, can leave: none, another version or the
-  // planned one, and for each what was done for it. An Xcode is only ever selected with its license accepted. The
-  // steps for the toolchain, the launcher and a folder that a killed deploy was expanding into do not depend on
-  // Xcode's state, so those three alternate over the states.
+  // Fifteen chosen states of Xcode that a deploy which stopped, or an older deploy, can leave: none, another version
+  // or the planned one, for each what was done for it, and an old Xcode that a killed deploy left moved aside, with and
+  // without the new one in its place. An Xcode is only ever selected with its license accepted. The steps for the
+  // toolchain, the launcher and a folder that a killed deploy was expanding into do not depend on Xcode's state, so
+  // those three alternate over the states: this does not run every combination of them.
   const setups = [
     [],
     ["first-launch"],
@@ -109,21 +122,20 @@ suite("the unreal-tools part", () => {
     ...["xcode=26.1.1", "xcode=27.3"].flatMap((version) =>
       setups.map((setup) => [version, ...setup]),
     ),
+    ["replaced=26.1.1"],
+    [...finished, "replaced=26.1.1"],
   ].map((state, index) => [
     ...state,
     ...(index % 2 ? ["metal"] : []),
-    ...(index % 4 < 2 ? ["epic"] : []),
+    ...[["epic"], ["epic-gone"], [], ["epic-empty"]][index % 4],
   ])
 
-  it("finishes the setup from every state a stopped deploy can leave, and then changes nothing", () => {
-    expect(starts).toHaveLength(13)
+  it("finishes the setup from each of 15 states a stopped deploy can leave, and then changes nothing", () => {
+    expect(starts).toHaveLength(15)
     const macs = Object.fromEntries(
       starts.map((state, index) => {
         const mac = add(`mac${index}`, state, xip)
-        if (index % 3 === 0) {
-          const half = "home/Library/Caches/mac-mini-xcode/Xcode.app"
-          mkdirSync(path.join(mac.root, half), { recursive: true })
-        }
+        if (index % 3 === 0) addKilled(mac)
         return [`mac${index}`, mac]
       }),
     )
@@ -141,11 +153,16 @@ suite("the unreal-tools part", () => {
           now: planned ? { ...ready, leftOver: expect.any(Array) } : ready,
         },
       )
-      // The planned Xcode is not installed again, whatever its setup still lacks.
+      // The planned Xcode is not installed again, whatever its setup still lacks, and nor is a launcher that is whole.
       expect({
         state,
+        launcher: first[name].calls.includes(everyCall[0]),
         expanded: first[name].calls.includes(everyCall[1]),
-      }).toEqual({ state, expanded: !planned })
+      }).toEqual({
+        state,
+        launcher: !state.includes("epic"),
+        expanded: !planned,
+      })
       expect({ state, ...second[name] }).toEqual({
         state,
         failed: false,
@@ -158,7 +175,7 @@ suite("the unreal-tools part", () => {
 
   // Each step fails once, or the download hangs, and the deploy after it finishes the setup.
   const steps: [string, string, boolean][] = [
-    ["Install the Epic Games Launcher", "brew install", false],
+    ["Install the Epic Games Launcher", "brew reinstall", false],
     ["Expand the Xcode archive", "xip --expand", false],
     ["Put Xcode in the Applications folder", "xcode-select --switch", false],
     ["Accept Xcode's license", "xcodebuild -license", false],
@@ -277,14 +294,97 @@ suite("the unreal-tools part", () => {
       expect({ name, ...stateOf(mac) }).toEqual({ name, ...before[name] })
   })
 
-  // A reviewed job that changes something returns only its receipt, so the step that stopped is a note there. The
-  // launcher takes a note of these characters only (scripts/bin/home-ops-jobs.md).
-  it("leaves the name of the step that stopped as a note for the job's receipt", () => {
-    const notes = path.join(folder, "notes")
+  // The archive is a file of the person who runs the deploy, and the Mac works with the Xcode it has. The archive is
+  // kept here where a clean-up of the deploy's own folders would take it too. One of these Macs lost its Xcode to a
+  // deploy that was killed between the two moves.
+  it("keeps the archive and the old Xcode, still selected, when the new one cannot take its place", () => {
+    const older = ["xcode=26.1.1", "license", "first-launch", "selected"]
+    const macs = {
+      older: add("older", [...older, "metal", "epic"]),
+      aside: add("aside", ["replaced=26.1.1", "epic"]),
+    }
+    const before = stateOf(macs.older)
+    for (const mac of Object.values(macs)) {
+      addKilled(mac)
+      mac.xip = path.join(mac.root, killed, "Xcode.xip")
+      layOutArchive(mac.xip, "apple", "Xcode.app", "27.3")
+      writeFileSync(
+        path.join(mac.root, "state/stop-at"),
+        `mv ${mac.root}/home/Library/Caches/mac-mini-xcode.`,
+      )
+    }
+    const leftOver = [path.basename(killed)]
+    const stopped = deployUnrealTools(folder, macs)
+    for (const [name, mac] of Object.entries(macs)) {
+      expect({ name, ...stopped[name] }).toMatchObject({ name, failed: true })
+      expect(stopped[name].message).toContain(
+        "Stopped at: Put Xcode in the Applications folder",
+      )
+      expect(readdirSync(path.join(mac.root, killed))).toEqual(["Xcode.xip"])
+      rmSync(path.join(mac.root, "state/stop-at"))
+    }
+    expect(stateOf(macs.older)).toEqual({ ...before, leftOver })
+    expect(stateOf(macs.aside)).toMatchObject({ xcode: "26.1.1", leftOver })
+    const next = deployUnrealTools(folder, macs)
+    for (const [name, mac] of Object.entries(macs)) {
+      expect({ name, ...next[name] }).toMatchObject({ name, failed: false })
+      expect(stateOf(mac)).toEqual({ ...ready, leftOver })
+      expect(readdirSync(path.join(mac.root, killed))).toEqual(["Xcode.xip"])
+    }
+  })
+
+  // The command line tools run git, clang and python3 while Xcode is replaced. A selected Xcode answers for them, so
+  // both deploys look for the tools themselves: the part stops before it touches Xcode, and the full deploy installs
+  // them.
+  it("replaces no Xcode on a Mac without the command line tools, which the full deploy installs", () => {
+    const older = ["xcode=26.1.1", "license", "first-launch", "selected"]
+    const mac = add("mac", [...older, "epic", "no-command-line-tools"], xip)
+    const before = stateOf(mac)
+    const refused = deployUnrealTools(folder, { mac }).mac
+    expect(refused).toMatchObject({ failed: true, calls: [] })
+    expect(refused.message).toContain("Stopped at: Require the command line")
+    expect(stateOf(mac)).toEqual(before)
+    const tools = { commandLineTools: true }
+    expect(deployUnrealTools(folder, { mac }, tools).mac.calls).toEqual([
+      "root: softwareupdate -i Command Line Tools for Xcode 27.3-27.3",
+    ])
+    expect(deployUnrealTools(folder, { mac }, tools).mac.calls).toEqual([])
+    expect(deployUnrealTools(folder, { mac }).mac.failed).toBe(false)
+    expect(stateOf(mac)).toEqual(ready)
+  })
+
+  // A reviewed job that changes something returns only its receipt, so what a run found, did and stopped at are notes
+  // there. The launcher takes a note of these characters only (scripts/bin/home-ops-jobs.md).
+  it("leaves the step that stopped, the Xcode before and after, and what changed as notes for the job's receipt", () => {
+    const older = ["xcode=26.1.1", "license", "first-launch", "selected"]
+    const mac = add("mac", [...older, "epic"], xip)
+    const deploy = () => {
+      const notes = path.join(folder, "notes")
+      rmSync(notes, { force: true })
+      deployUnrealTools(folder, { mac }, { notes })
+      return readFileSync(notes, "utf8").trimEnd().split("\n")
+    }
+    const reading = (version: string) =>
+      `Xcode ${version} (folder ${statSync(path.join(mac.root, "Applications/Xcode.app")).ino}), selected Xcode-app`
+    const old = reading("26-1-1")
+
     layOutArchive(xip, "unsigned", "Xcode.app", "27.3")
-    deployUnrealTools(folder, { mac: add("mac", ["epic"], xip) }, { notes })
-    expect(readFileSync(notes, "utf8")).toBe(
-      "Stopped at - Require Apples own signature on the Xcode archive\n",
-    )
+    expect(deploy()).toEqual([
+      "Stopped at - Require Apples own signature on the Xcode archive",
+      `Before - ${old}`,
+      `After - ${old}`,
+      "Changed - nothing",
+    ])
+    layOutArchive(xip, "apple", "Xcode.app", "27.3")
+    expect(deploy()).toEqual([
+      `Before - ${old}`,
+      `After - ${reading("27-3")}`,
+      "Changed - Xcode, license, first launch, selection, Metal toolchain",
+    ])
+    expect(deploy()).toEqual([
+      `Before - ${reading("27-3")}`,
+      `After - ${reading("27-3")}`,
+      "Changed - nothing",
+    ])
   })
 })

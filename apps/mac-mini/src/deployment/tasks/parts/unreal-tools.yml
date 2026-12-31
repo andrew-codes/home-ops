@@ -4,6 +4,13 @@
 # finished by the next one.
 - name: Set up the tools Unreal Engine needs
   block:
+    - name: Read which Xcode is there
+      ansible.builtin.shell: "{{ xcode_reading }}"
+      become: false
+      register: xcode_before
+      changed_when: false
+      failed_when: false
+
     - name: Look for the Epic Games Launcher
       ansible.builtin.shell: "{{ unreal_tools.epic.check }}"
       become: false
@@ -11,9 +18,12 @@
       changed_when: false
       failed_when: false
 
+    # Homebrew's install does nothing for a cask it still lists, also when the app itself is gone. Its reinstall also
+    # installs a cask it does not list, and --force lets it replace an app folder that has no program.
     - name: Install the Epic Games Launcher
-      ansible.builtin.command: "{{ devtools_homebrew }} install --cask epic-games"
+      ansible.builtin.command: "{{ devtools_homebrew }} reinstall --cask --force epic-games"
       become: false
+      register: epic_install
       environment:
         HOMEBREW_NO_AUTO_UPDATE: "1"
         HOMEBREW_NO_INSTALL_CLEANUP: "1"
@@ -30,6 +40,21 @@
     - name: Install Xcode
       when: xcode_present.rc != 0
       block:
+        - name: Look for the command line tools
+          ansible.builtin.shell: "{{ command_line_tools_present }}"
+          become: false
+          register: xcode_fallback
+          changed_when: false
+          failed_when: false
+
+        - name: Require the command line tools
+          ansible.builtin.assert:
+            that: xcode_fallback.rc == 0
+            fail_msg: >-
+              The Mac works with the command line tools in {{ command_line_tools }} while Xcode is put in place, and they
+              are not there. The full deploy installs them (yarn nx run mac-mini:deploy).
+            quiet: true
+
         - name: Look for the Xcode archive
           ansible.builtin.stat:
             path: "{{ xcode_xip }}"
@@ -66,10 +91,19 @@
               {{ xcode_signature.stdout }} {{ xcode_signature.stderr }}
             quiet: true
 
-        - name: Expand the Xcode archive
+        # A deploy that was killed leaves its folder. Only the app it was expanding is removed from there, because the
+        # archive may be kept in any folder.
+        - name: Make a folder to expand Xcode in
           ansible.builtin.shell: >-
-            rm -rf {{ xcode_expand_folder | quote }} && mkdir -p {{ xcode_expand_folder | quote }} &&
-            cd {{ xcode_expand_folder | quote }} && xip --expand {{ xcode_xip | quote }}
+            cd {{ xcode_expand_in | quote }} && rm -rf mac-mini-xcode.*/Xcode*.app &&
+            { rmdir mac-mini-xcode.* 2>/dev/null; mktemp -d "$PWD/mac-mini-xcode.XXXXXX"; }
+          become: false
+          register: xcode_folder
+
+        - name: Expand the Xcode archive
+          ansible.builtin.command:
+            argv: [xip, --expand, "{{ xcode_xip }}"]
+            chdir: "{{ xcode_folder.stdout }}"
           become: false
 
         - name: Read the version in the Xcode archive
@@ -81,7 +115,7 @@
               - raw
               - -o
               - "-"
-              - "{{ xcode_expand_folder }}/Xcode.app/Contents/Info.plist"
+              - "{{ xcode_folder.stdout }}/Xcode.app/Contents/Info.plist"
           become: false
           register: xcode_expanded
           changed_when: false
@@ -98,17 +132,29 @@
 
         # git, clang and python3 of the whole Mac come from the selected tools, Ansible's own Python with them. They
         # answer from the command line tools until the new Xcode is ready, or its missing license would stop them all.
+        # The old Xcode is moved aside and comes back, selected as it was, when the new one cannot take its place. A
+        # deploy that was killed between the two moves left it aside, so then there is nothing to move.
         - name: Put Xcode in the Applications folder
-          ansible.builtin.shell: >-
-            xcode-select --switch {{ command_line_tools }} && rm -rf {{ xcode_app }} &&
-            mv {{ xcode_expand_folder | quote }}/Xcode.app {{ xcode_app }}
+          ansible.builtin.shell: |
+            app={{ xcode_app | quote }} replaced={{ xcode_replaced | quote }}
+            selected="$(xcode-select -p)"
+            xcode-select --switch {{ command_line_tools }} || exit 1
+            if [ ! -e "$app" ] || { rm -rf "$replaced" && mv "$app" "$replaced"; }; then
+              mv {{ xcode_folder.stdout | quote }}/Xcode.app "$app" && exit 0
+              rm -rf "$app"
+              [ ! -e "$replaced" ] || mv "$replaced" "$app"
+            fi
+            xcode-select --switch "$selected"
+            exit 1
           become: true
+          register: xcode_install
       always:
         - name: Remove what was expanded
           ansible.builtin.file:
-            path: "{{ xcode_expand_folder }}"
+            path: "{{ xcode_folder.stdout }}"
             state: absent
           become: false
+          when: xcode_folder.stdout | default('') != ''
 
     - name: Look for a finished setup of Xcode
       ansible.builtin.shell: "{{ unreal_tools.xcode.check }}"
@@ -121,12 +167,14 @@
       ansible.builtin.command:
         argv: ["{{ xcodebuild }}", -license, accept]
       become: true
+      register: xcode_license
       when: xcode_ready.rc != 0
 
     - name: Do Xcode's first launch
       ansible.builtin.command:
         argv: ["{{ xcodebuild }}", -runFirstLaunch]
       become: true
+      register: xcode_first_launch
       when: xcode_ready.rc != 0
 
     # Only now: see "Put Xcode in the Applications folder".
@@ -134,7 +182,14 @@
       ansible.builtin.command:
         argv: [xcode-select, --switch, "{{ xcode_developer }}"]
       become: true
+      register: xcode_select
       when: xcode_ready.rc != 0
+
+    - name: Remove the Xcode that was replaced
+      ansible.builtin.file:
+        path: "{{ xcode_replaced }}"
+        state: absent
+      become: true
 
     - name: Look for a Metal compiler that works
       ansible.builtin.shell: "{{ unreal_tools.metal.check }}"
@@ -158,6 +213,7 @@
           ]
       become: false
       register: metal_download
+      changed_when: metal_download.rc == 0
       failed_when: false
       when: metal_compiler.rc != 0
 
@@ -183,14 +239,38 @@
       loop: "{{ unreal_tools_check.results }}"
       loop_control:
         label: "{{ item.item.value.name }}"
+  # A reviewed job that changes something returns only its receipt, so what a run found and did goes there as notes
+  # (scripts/bin/home-ops-jobs.md). A lookup writes them, because it runs on the computer that runs the deploy. A task
+  # delegated to it would not: scripts/playbook.ts passes the Mac's connection as extra variables, which win there too.
   rescue:
-    # A reviewed job that changes something returns only its receipt, which takes notes without a dot, a colon or an
-    # apostrophe (scripts/bin/home-ops-jobs.md). A lookup runs on the computer that runs the deploy. A task delegated
-    # to it would not: scripts/playbook.ts passes the Mac's connection as extra variables, which win there too.
     - name: Name the step that stopped
       ansible.builtin.fail:
         msg: >-
           Stopped at: {{ ansible_failed_task.name }}.
-          {{ lookup('ansible.builtin.pipe', 'echo ' ~ (note | quote) ~ ' >> "${HOME_OPS_NOTES:-/dev/null}"') }}
+          {{ lookup('ansible.builtin.pipe', unreal_tools_note) }}
       vars:
-        note: "Stopped at - {{ ansible_failed_task.name | regex_replace('[^A-Za-z0-9 _(),-]', '') }}"
+        notes: ["Stopped at - {{ ansible_failed_task.name }}"]
+  always:
+    - name: Read which Xcode is there now
+      ansible.builtin.shell: "{{ xcode_reading }}"
+      become: false
+      register: xcode_after
+      changed_when: false
+      failed_when: false
+
+    - name: Say what changed
+      ansible.builtin.debug:
+        msg: "{{ notes | join('. ') }}{{ lookup('ansible.builtin.pipe', unreal_tools_note) }}"
+      vars:
+        steps:
+          Epic Games Launcher: "{{ epic_install | default({}) }}"
+          Xcode: "{{ xcode_install | default({}) }}"
+          license: "{{ xcode_license | default({}) }}"
+          first launch: "{{ xcode_first_launch | default({}) }}"
+          selection: "{{ xcode_select | default({}) }}"
+          Metal toolchain: "{{ metal_download | default({}) }}"
+        done: "{{ steps | dict2items | selectattr('value', 'changed') | rejectattr('value', 'failed') | map(attribute='key') }}"
+        notes:
+          - "Before - {{ xcode_before.stdout }}"
+          - "After - {{ xcode_after.stdout }}"
+          - "Changed - {{ done | join(', ') | default('nothing', true) }}"

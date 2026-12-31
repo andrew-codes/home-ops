@@ -2,7 +2,8 @@ import { execFileSync, spawnSync } from "node:child_process"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 
-const part = path.join(__dirname, "..", "src", "deployment", "part.yml")
+const deployment = path.join(__dirname, "..", "src", "deployment")
+const part = path.join(deployment, "part.yml")
 const standIn = path.join(
   __dirname,
   "..",
@@ -43,12 +44,33 @@ export type Outcome = {
   calls: string[]
 }
 
-/** Runs the real part once on every stand-in Mac, each a host of its own with its own python3, as macOS has. */
+/**
+ * Runs the real part once on every stand-in Mac, each a host of its own with its own python3, as macOS has. With
+ * `commandLineTools` it runs what the full deploy does for the command line tools instead, on one Mac.
+ */
 export const deployUnrealTools = (
   folder: string,
   macs: Record<string, Mac>,
-  { minutes = 1, notes }: { minutes?: number; notes?: string } = {},
+  {
+    minutes = 1,
+    notes,
+    commandLineTools = false,
+  }: { minutes?: number; notes?: string; commandLineTools?: boolean } = {},
 ): Record<string, Outcome> => {
+  const bootstrap = path.join(folder, "bootstrap.json")
+  writeFileSync(
+    bootstrap,
+    JSON.stringify([
+      {
+        hosts: "all",
+        gather_facts: false,
+        vars_files: [path.join(deployment, "vars", "main.yml")],
+        tasks: [
+          { import_tasks: path.join(deployment, "tasks", "bootstrap.yml") },
+        ],
+      },
+    ]),
+  )
   for (const { root } of Object.values(macs))
     writeFileSync(path.join(root, "state", "calls"), "")
   const inventory = path.join(folder, "inventory.json")
@@ -83,7 +105,13 @@ export const deployUnrealTools = (
         ansible_become_exe: "{{ mac }}/bin/sudo",
         ansible_remote_tmp: "{{ mac }}/tmp",
       }),
-      part,
+      ...(commandLineTools
+        ? [
+            "--start-at-task",
+            "Look for the Xcode command line tools",
+            bootstrap,
+          ]
+        : [part]),
     ],
     {
       encoding: "utf8",
@@ -93,6 +121,13 @@ export const deployUnrealTools = (
         ANSIBLE_NOCOLOR: "1",
         ANSIBLE_FORCE_COLOR: "0",
         ...(notes ? { HOME_OPS_NOTES: notes } : {}),
+        // These tasks start no python3, which otherwise puts the Mac's programs first.
+        ...(commandLineTools
+          ? {
+              UNREAL_TOOLS_STAND_IN: `${Object.values(macs)[0].root}/state`,
+              PATH: `${Object.values(macs)[0].root}/bin:${process.env.PATH}`,
+            }
+          : {}),
       },
     },
   )

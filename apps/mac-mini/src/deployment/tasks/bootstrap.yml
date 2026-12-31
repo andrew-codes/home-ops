@@ -22,7 +22,7 @@
   become: true
 
 - name: Look for the Xcode command line tools
-  ansible.builtin.raw: xcode-select -p >/dev/null 2>&1 && echo present || echo absent
+  ansible.builtin.raw: "{{ command_line_tools_present }} && echo present || echo absent"
   register: clt_state
   changed_when: false
   check_mode: false

@@ -44,12 +44,8 @@
       macos_pending: "softwareupdate -l 2>&1"
       update_boot: "{{ macos_boot_probe }}"
       update_state: "if test -e {{ macos_update_state | quote }}; then cat {{ macos_update_state | quote }}; fi"
-      clt: xcode-select -p
-      # Builds and runs a C program that includes a header of the SDK, in a folder it removes again.
-      clt_works: >-
-        xcode-select -p >/dev/null && d=$(mktemp -d) || exit 1;
-        printf '#include <stdio.h>\nint main(void) { puts("compiled"); return 0; }\n' > "$d/main.c" &&
-        /usr/bin/clang -o "$d/main" "$d/main.c" && "$d/main"; rc=$?; rm -rf "$d"; exit $rc
+      clt: "{{ command_line_tools_present }}"
+      clt_works: "{{ command_line_tools_check }}"
       homebrew: "{{ devtools_homebrew }} --version"
       op_version: "{{ as_admin }} '{{ op_version_shell }}'"
       brew_tools: "{{ devtools_homebrew }} bundle check --file {{ admin_home }}/.config/mac-mini/Brewfile"
