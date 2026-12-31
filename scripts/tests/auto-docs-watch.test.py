@@ -1650,13 +1650,14 @@ class Watching(Case):
 
     @stops_reads
     def test_nothing_is_sent_when_the_cutoff_passes_while_the_timer_is_set_up(self):
-        set_handler, sent = signal.signal, []
+        set_timer, sent = signal.setitimer, []
 
-        def stall(number, handler):
-            self.clock.now += 2
-            return set_handler(number, handler)
+        def stall(which, seconds):
+            if seconds:
+                self.clock.now += 2  # The time left is read, and the timer does not run yet.
+            return set_timer(which, seconds)
 
-        with mock.patch.object(signal, "signal", stall), self.assertRaises(TimeoutError):
+        with mock.patch.object(signal, "setitimer", stall), self.assertRaises(TimeoutError):
             docs_watch.read_by(self.clock.now + 1, lambda: sent.append("read"))
         self.assertEqual(sent, [])
 

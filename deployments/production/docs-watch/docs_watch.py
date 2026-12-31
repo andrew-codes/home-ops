@@ -120,6 +120,7 @@ def interrupted_after(left, read):
     try:
         try:
             signal.setitimer(signal.ITIMER_REAL, left())
+            left()  # A pause before the timer took effect may have passed the cutoff.
             return read()
         finally:
             restore()
