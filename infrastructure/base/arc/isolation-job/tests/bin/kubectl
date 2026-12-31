@@ -16,7 +16,12 @@ if '--kubeconfig' not in args or args[args.index('--kubeconfig') + 1] != '/work/
     sys.exit(1)
 with (state / 'log').open('a') as log:
     action = next((part for part in args if part in {'get', 'create', 'wait', 'attach', 'delete'}), 'unknown')
-    log.write('ci ' + action + '\n')
+    log.write('ci ' + action + ('-pod' if action == 'get' and 'pod' in args else '') + '\n')
+
+if 'get' in args and 'pod' in args:
+    if (state / 'ci-pod').exists():
+        print('pod/' + args[args.index('pod') + 1])
+    sys.exit(0)
 
 if 'get' in args:
     template = json.loads(Path('/lab/template.json').read_text())
@@ -50,6 +55,9 @@ if 'delete' in args:
         signal.pause()
     if failure == 'cleanup':
         sys.exit(1)
+    # Accepted without waiting: the pod is still there.
+    if failure == 'lingers':
+        sys.exit(0)
     (state / 'ci-pod').unlink(missing_ok=True)
     with (state / 'ci-deleted').open('a') as deleted:
         deleted.write(args[args.index('pod') + 1] + '\n')

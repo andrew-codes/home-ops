@@ -82,9 +82,12 @@ if action in ("config", "patch"):
 if json.loads(Path(args[args.index("--kubeconfig") + 1]).read_text()) != json.loads((state / "built.json").read_text()):
     sys.exit(1)
 with (state / "calls").open("a") as calls:
-    calls.write("kubectl " + action + "\n")
+    calls.write("kubectl " + action + ("-pod" if action == "get" and "pod" in args else "") + "\n")
 spec = json.loads(Path("/fixture/repo/template.json").read_text())
-if action == "get":
+if action == "get" and "pod" in args:
+    if (state / "pod").exists():
+        print("pod/" + args[args.index("pod") + 1])
+elif action == "get":
     print(json.dumps({"spec": {"values": {"template": {"spec": spec}}}}))
 elif action == "create":
     (state / "agent").write_text(json.load(sys.stdin)["spec"]["containers"][0]["command"][-1])
@@ -283,7 +286,8 @@ class Journey(unittest.TestCase):
         self.assertNotIn("evidence/pod-cleanup.json", kept)
         self.assertEqual(CALLS.read_text().split("\n")[:-1], [
             "ci-host kubeconfig", "kubectl config", "router", "kubectl patch", "kubectl get", "kubectl create", "kubectl wait", "kubectl attach",
-            "kubectl delete", "main", "ci-host observe", "main"])
+            "kubectl delete", "kubectl get-pod", "main", "ci-host observe", "main"])
+        self.assertIn("Runner probe pod confirmed removed.", kept["job.log"])
         for name in ("main", "ci"):
             self.assertEqual(self.accepted(name), {self.fingerprint(name)}, name)
         said = json.dumps(kept) + (harness.FIXTURE / "out/receipt").read_text()

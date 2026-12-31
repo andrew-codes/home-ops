@@ -5,6 +5,7 @@ import copy
 import json
 import os
 import pathlib
+import re
 import subprocess
 import uuid
 
@@ -27,14 +28,27 @@ def client(kubectl, config):
     return [kubectl, '--kubeconfig', config, '--namespace', 'arc-runners']
 
 def remove(base, podname):
-    """Deletes one probe pod and returns once the cluster no longer has it."""
+    """Deletes one probe pod and returns once a read shows the cluster no longer has it."""
     result = capture(base + ['delete', 'pod', podname, '--ignore-not-found=true', '--wait=true', '--timeout=60s'], timeout=70)
     if result.returncode:
         raise Unproven('Runner pod cleanup is unconfirmed')
+    # A delete can succeed without having waited for the pod, so only an empty read of it shows it gone.
+    left = capture(base + ['get', 'pod', podname, '--ignore-not-found=true', '-o', 'name'])
+    if left.returncode or left.stdout.strip():
+        raise Unproven('Runner pod cleanup is unconfirmed')
+    print('Runner probe pod confirmed removed.', flush=True)
 
 def settle(kubectl, config, handle):
     """Removes the pod an earlier run's handle names, then the handle."""
-    remove(client(kubectl, config), json.loads(handle.read_text())['name'])
+    # The record decides what is deleted, so only the exact shape `run` writes is taken.
+    try:
+        record = json.loads(handle.read_text())
+        podname = record['name']
+        if record != {'name': podname, 'namespace': 'arc-runners'} or not re.fullmatch('ci-isolation-[0-9a-f]{16}', podname):
+            raise ValueError()
+    except (OSError, ValueError, KeyError, TypeError):
+        raise Unproven('A kept pod cleanup record is not one this job writes') from None
+    remove(client(kubectl, config), podname)
     handle.unlink()
 
 def template(base, root):
