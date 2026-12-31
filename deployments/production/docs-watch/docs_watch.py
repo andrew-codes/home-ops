@@ -85,20 +85,26 @@ def seconds_left(job_name):
     return RUN_SECONDS - since if since >= 0 else 0
 
 
-def answer_within(seconds, read):
-    """What `read` gives, or TimeoutError when it takes longer in all, which a socket's timeout does not limit. A read
-    given up goes on in its thread until the process ends, so only a read may come here."""
+def answer_by(cutoff, read):
+    """What `read` gives, or TimeoutError when it has not by `cutoff`, a time on the monotonic clock that a socket's
+    timeout does not hold it to. Nothing is read once the cutoff has passed. A read given up goes on in its thread until
+    the process ends, so only a read may come here."""
+    if time.monotonic() >= cutoff:
+        raise TimeoutError
     done = queue.Queue()
 
     def work():
         try:
+            # The thread may start late.
+            if time.monotonic() >= cutoff:
+                raise TimeoutError
             done.put((True, read()))
         except BaseException as error:  # Raised again by the caller.
             done.put((False, error))
 
     threading.Thread(target=work, daemon=True).start()
     try:
-        answered, value = done.get(timeout=seconds)
+        answered, value = done.get(timeout=max(cutoff - time.monotonic(), 0))
     except queue.Empty:
         raise TimeoutError from None
     if answered:
@@ -116,16 +122,19 @@ class Confluence:
         self.refused = False
 
     def wait_to_read_again(self, retry_after, longest_read):
-        """Waits as long as a 429 asks, and says whether it did: not when the run has no room for it."""
+        """Waits as long as a 429 asks, and gives the time the read after it has to end by. None, with no wait, when the
+        run has no room for both."""
         named = (retry_after or "").strip()
         # A float, since Python refuses to make an int of thousands of digits.
         seconds = float(named) if named.isascii() and named.isdigit() else UNNAMED_WAIT_SECONDS
         # The read after the wait has to end before the deadline kills the run.
-        if self.waited + seconds > RETRY_WAIT_SECONDS or time.monotonic() + seconds + longest_read > self.deadline:
-            return False
+        cutoff = time.monotonic() + seconds + longest_read
+        if self.waited + seconds > RETRY_WAIT_SECONDS or cutoff > self.deadline:
+            return None
+        # A sleep that runs late leaves the read less time, never a later end.
         time.sleep(seconds)
         self.waited += seconds
-        return True
+        return cutoff
 
     def call(self, what, method, path, body=None, raw=False):
         """`what` names the call in an error, so it is fixed text or an ID. `raw` gives a file's bytes, or None when it
@@ -150,20 +159,20 @@ class Confluence:
 
         # A download is two requests, each with its own timeout.
         longest_read = READ_TIMEOUT_SECONDS * (2 if raw else 1)
-        # Whether the job has waited for this read, which then has only the time the wait left for it.
-        waited = False
+        # Set once the job has waited for this read, which then has only the time the wait left for it.
+        cutoff = None
         for attempt in range(1, READ_ATTEMPTS + 1):
             try:
-                return answer_within(longest_read, send) if waited else send()
+                return send() if cutoff is None else answer_by(cutoff, send)
             except urllib.error.HTTPError as error:
                 error.close()
                 # A download redirects to a media host, whose refusals are not Confluence's.
                 if error.code == 429 and urllib.parse.urlsplit(error.url).netloc == urllib.parse.urlsplit(self.base).netloc:
                     # Only a read is sent again, after a wait as after a dropped connection.
-                    if (method == "GET" and attempt < READ_ATTEMPTS
-                            and self.wait_to_read_again(error.headers.get("Retry-After"), longest_read)):
-                        waited = True
-                        continue
+                    if method == "GET" and attempt < READ_ATTEMPTS:
+                        cutoff = self.wait_to_read_again(error.headers.get("Retry-After"), longest_read)
+                        if cutoff is not None:
+                            continue
                     self.refused = self.refused or method == "GET"
                 failure = Unchecked(f"{what} failed with status {error.code}")
                 failure.status = error.code
@@ -173,7 +182,7 @@ class Confluence:
                 cause = error.reason if isinstance(error, urllib.error.URLError) else error
                 # Only a read is sent again: a write whose answer was lost may already have happened.
                 if method != "GET" or attempt == READ_ATTEMPTS or not isinstance(cause, TRANSIENT):
-                    self.refused = self.refused or waited
+                    self.refused = self.refused or cutoff is not None
                     raise Unchecked(f"{what} failed") from None
             except ValueError:
                 raise Unchecked(f"{what} failed") from None

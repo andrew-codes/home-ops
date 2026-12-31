@@ -366,13 +366,15 @@ class Clock:
 
     def __init__(self):
         self.now, self.waits = 1000.0, []
+        # How many seconds too long each sleep takes.
+        self.late = 0
 
     def monotonic(self):
         return self.now
 
     def sleep(self, seconds):
         self.waits.append(seconds)
-        self.now += seconds
+        self.now += seconds + self.late
 
 
 class Case(unittest.TestCase):
@@ -1574,6 +1576,41 @@ class Watching(Case):
         self.run_job(status=1)
         self.assertEqual(self.site.sent("GET", "/pages/7"), 2)
         self.assertIn("Confluence refused a read with status 429", self.output)
+
+    def test_a_read_is_not_sent_again_once_its_time_has_passed(self):
+        path = "/wiki/rest/api/user/current"
+
+        started = []
+
+        class LateThread(threading.Thread):
+            def start(thread):
+                self.clock.now += 61  # Of the 60 seconds kept for the read.
+                started.append(thread)
+                super().start()
+
+        for slept_late, thread in ((61, threading.Thread), (0, LateThread)):
+            with self.subTest(slept_late=slept_late):
+                api = docs_watch.Confluence(self.environment()["API_BASE"], EMAIL, TOKEN, 330)
+                self.clock.late = slept_late
+                self.site.requests.clear()
+                self.site.limits = {("GET", path): ["0"]}
+                with mock.patch.object(docs_watch.threading, "Thread", thread), self.assertRaises(docs_watch.Unchecked):
+                    api.get("the read", path)
+                for late in started:
+                    late.join()  # So that anything it sends has arrived.
+                self.assertEqual(self.site.sent("GET", path), 1)
+                self.assertTrue(api.refused)
+
+    def test_a_read_sent_again_near_its_cutoff_has_only_what_is_left(self):
+        path = "/wiki/rest/api/user/current"
+        api = docs_watch.Confluence(self.environment()["API_BASE"], EMAIL, TOKEN, 330)
+        self.clock.late = 59  # One of the 60 seconds kept for the read is left.
+        self.site.limits, self.site.drips = {("GET", path): ["0"]}, {("GET", path): 0.2}
+        began = time.monotonic()
+        with self.assertRaises(docs_watch.Unchecked):
+            api.get("the read", path)
+        self.assertLess(time.monotonic() - began, 3)  # The whole answer takes over 5 seconds.
+        self.assertEqual(self.site.sent("GET", path), 2)
 
     def test_a_download_the_media_host_refuses_is_not_sent_again(self):
         self.site.add("1", doc(paragraph("Backups.")))
