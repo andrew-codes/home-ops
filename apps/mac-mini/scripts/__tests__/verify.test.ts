@@ -528,13 +528,16 @@ suite("verify.yml", () => {
   })
 
   // HOO-1611: "A second run changes nothing". The next deploy removes this Xcode, so verify does not pass before that.
-  it("fails the row for an Xcode that a deploy moved aside and did not remove", () => {
-    const { lines } = verify(readings, undefined, undefined, [
-      ...everyUnrealTool,
-      "replaced=26.1.1",
-    ])
-    expect(failing(lines)).toEqual([replacedRow])
-  })
+  it.each(["replaced=26.1.1", "replaced-gone"])(
+    "fails the row for an Xcode that a deploy moved aside and did not remove (%s)",
+    (left) => {
+      const { lines } = verify(readings, undefined, undefined, [
+        ...everyUnrealTool,
+        left,
+      ])
+      expect(failing(lines)).toEqual([replacedRow])
+    },
+  )
 
   // Homebrew can list the launcher while its app folder is empty.
   it("fails the launcher's row when its app has no program", () => {

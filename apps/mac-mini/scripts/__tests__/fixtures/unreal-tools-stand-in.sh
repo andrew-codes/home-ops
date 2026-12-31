@@ -17,7 +17,8 @@
 #     are what a deploy or devtools left there: [python-empty] a folder, [python-bare] no packages, [python-half] one of
 #     them, [python-older] another version of one, [python-unloadable] a Pillow whose compiled part does not load,
 #     [python-gone] a link to a Python that is no longer there, [python-replaced] packages for another Python,
-#     [python-outside] both packages from another folder
+#     [python-outside] both packages from another folder, [python-other] another Python that has both, [python-borrowed]
+#     another Python that imports the environment's. [replaced-gone] is a link to a replaced Xcode that is not there
 #   wheels <folder> <Pillow's version> <NumPy's version>        an index for pip with the two packages, with no content
 #   archive <file> <apple|developer|unsigned> <app> <version>                           an .xip archive
 set -u
@@ -108,6 +109,7 @@ PYTHON
       license | first-launch | metal) echo "$version" > "$root/state/$word" ;;
       selected) echo "$root/Applications/Xcode.app/Contents/Developer" > "$root/state/selected" ;;
       replaced=*) make_app "$root/Applications/.Xcode.app.replaced" "${word#replaced=}" ;;
+      replaced-gone) ln -s "$root/gone" "$root/Applications/.Xcode.app.replaced" ;;
       epic) make_launcher "$root/Applications/Epic Games Launcher.app"; touch "$root/state/cask" ;;
       epic-gone) touch "$root/state/cask" ;;
       epic-empty) mkdir "$root/Applications/Epic Games Launcher.app"; touch "$root/state/cask" ;;
@@ -129,6 +131,13 @@ PYTHON
             mkdir "$root/outside"
             mv "$python"/lib/python3.*/site-packages/* "$root/outside"
             echo "$root/outside" > "$(echo "$python"/lib/python3.*/site-packages)/outside.pth" ;;
+          python-other | python-borrowed)
+            "$root/devtools/python3" -m venv --without-pip "$root/other"
+            own="$(echo "$python"/lib/python3.*/site-packages)" other="$(echo "$root"/other/lib/python3.*/site-packages)"
+            if [ "$word" = python-other ]; then mv "$own"/* "$other"; else echo "$own" > "$other/borrowed.pth"; fi
+            rm "$python/bin/python3"
+            printf '#!/bin/sh\nexec "%s" "$@"\n' "$root/other/bin/python3" > "$python/bin/python3"
+            chmod 755 "$python/bin/python3" ;;
         esac ;;
       no-command-line-tools) rm -r "$root/CommandLineTools" ;;
       # Apple's python3 is a link to a framework beside it.

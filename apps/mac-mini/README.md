@@ -150,7 +150,7 @@ PATH="$HOME/.local/share/mac-mini/python/bin:$PATH" <command>
 
 A plain `python3` in the admin's shell is devtools' own. It lies in the Nix store, where nothing can be added to it, so it imports neither package. The deploy makes a virtual environment on top of it and changes no other Python on the Mac. Both packages come from PyPI. The deploy ignores the settings of `pip` on the Mac and leaves nothing in its cache.
 
-The versions are `pillow_version` and `numpy_version` in `src/deployment/vars/main.yml`. To move to another one, change it there and deploy. The deploy makes the environment again when it does not import both in these versions from its own folder, for example after devtools moved to a newer Python. Everything in the folder goes then, so install nothing else there and add a package to the deploy instead. If the folder is a link, the deploy removes only the link. If `~/.local/share/mac-mini` is a link, the deploy stops and removes nothing.
+The versions are `pillow_version` and `numpy_version` in `src/deployment/vars/main.yml`. To move to another one, change it there and deploy. The deploy makes the environment again when it does not import both in these versions from its own folder, for example after devtools moved to a newer Python. Everything in the folder goes then, so install nothing else there and add a package to the deploy instead. If the folder is a link, the deploy removes only the link. If a folder on the way there from the home folder is a link, the deploy stops and removes nothing.
 
 ## Restricted repository access
 

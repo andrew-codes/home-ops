@@ -78,13 +78,17 @@
 
     # Before Xcode, whose archive only a person can bring. What is there goes first: a killed deploy can leave half an
     # environment, and an update of devtools can leave one whose packages are for an older Python. rm removes a link and
-    # not what it leads to, where venv --clear empties the folder behind it.
+    # not what it leads to, where venv --clear empties the folder behind it. It does follow a link on the way there, so
+    # below the admin's home there can be none.
     - name: Make the Python environment
       ansible.builtin.shell: |
         environment={{ unreal_python_folder | quote }}
-        parent="$(dirname "$environment")"
-        [ ! -L "$parent" ] ||
-          { echo "$parent is a link, so the deploy removes nothing in it. Put a folder in its place." >&2; exit 1; }
+        place="$(dirname "$environment")"
+        until [ "$place" = {{ admin_home | quote }} ]; do
+          [ ! -L "$place" ] ||
+            { echo "$place is a link, so the deploy removes nothing in it. Put a folder in its place." >&2; exit 1; }
+          place="$(dirname "$place")"
+        done
         rm -rf "$environment" && {{ devtools_runtimes.python3 | quote }} -I -m venv "$environment"
       become: false
       register: python_made

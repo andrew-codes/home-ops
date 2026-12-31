@@ -65,15 +65,17 @@ const installed = (mac: Mac) =>
     read(mac, "Applications/Xcode.app/Contents/Info.plist") ?? "",
   )?.[1]
 const python = "home/.local/share/mac-mini/python"
-/** The versions of Pillow and NumPy that a script gets, with the path of one that lies outside the environment. */
+/** The versions of Pillow and NumPy that a script gets, with each path of its Python that leads out of the environment. */
 const packages = (mac: Mac) =>
   spawnSync(
     path.join(mac.root, python, "bin/python3"),
     [
       "-B",
       "-c",
-      "import sys, numpy, PIL.Image; print(PIL.__version__, numpy.__version__, " +
-        "*(p.__file__ for p in (PIL, numpy) if not p.__file__.startswith(sys.prefix)))",
+      "import os, sys, numpy, PIL.Image; own = os.path.realpath(sys.argv[1]); " +
+        "print(PIL.__version__, numpy.__version__, *(p for p in (sys.prefix, PIL.__file__, numpy.__file__) " +
+        "if not os.path.realpath(p).startswith(own)))",
+      path.join(mac.root, python),
     ],
     { encoding: "utf8" },
   ).stdout?.trim()
@@ -133,8 +135,9 @@ suite("the unreal-tools part", () => {
   // or the planned one, for each what was done for it, and an old Xcode that a killed deploy left moved aside, with and
   // without the new one in its place. An Xcode is only ever selected with its license accepted. The steps for the
   // toolchain, the launcher and the Python environment do not depend on Xcode's state, so those alternate over the
-  // states: this does not run every combination of them. The environment has ten: finished, none, what a deploy that
-  // stopped, a deploy with other versions or an update of devtools' Python leaves, and one with packages from elsewhere.
+  // states: this does not run every combination of them. The environment has 12: finished, none, what a deploy that
+  // stopped, a deploy with other versions or an update of devtools' Python leaves, and packages or a Python from
+  // elsewhere.
   const setups = [
     [],
     ["first-launch"],
@@ -165,7 +168,9 @@ suite("the unreal-tools part", () => {
       ["python-gone"],
       ["python-replaced"],
       ["python-outside"],
-    ][index % 10],
+      ["python-other"],
+      ["python-borrowed"],
+    ][index % 12],
   ])
 
   it("finishes the setup from each of 15 states a stopped deploy can leave, and then changes nothing", () => {
@@ -335,6 +340,8 @@ suite("the unreal-tools part", () => {
       ["python", python, false],
       ["python-bare", python, false],
       ["python-bare", path.dirname(python), true],
+      ["python-bare", "home/.local/share", true],
+      ["python-bare", "home/.local", true],
     ]
     const macs = linked.map(([state, link, refused], index) => {
       const mac = add(`mac${index}`, [...finished, "metal", "epic", state], xip)
