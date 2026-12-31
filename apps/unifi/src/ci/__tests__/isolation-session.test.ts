@@ -106,15 +106,16 @@ describe("the rules a refused check names", () => {
 
     const said = await refused(controller.session)
 
-    // Without a CI zone the policies cannot be judged.
+    // Without a CI zone each planned policy is still named, as not checked.
     expect(said).toMatchObject({
       unproven: "Router plan did not pass",
-      unchecked: [
-        "every policy",
-        "each policy ours and listed once",
+      unchecked: expect.arrayContaining([
+        "policy ssh from the MacBook Pro",
+        "policy internet",
+        "policy block from the another zone",
         "policy order",
         "no other allow",
-      ],
+      ]),
     })
     const { failed = [] } = said as { failed?: string[] }
     expect(failed).toEqual(
@@ -240,13 +241,13 @@ describe("the rules a refused check names", () => {
     expect(ruleNames).toEqual(expect.arrayContaining(said.unchecked))
   })
 
-  // Every mix of four faults, with what the log then has to name.
+  // Every mix of these faults, with what the log then has to name.
   test.each(
-    Array.from({ length: 16 }, (_, mix) => ({
-      zoneMissing: Boolean(mix & 1),
-      policiesOff: Boolean(mix & 2),
-      portBlocked: Boolean(mix & 4),
-      unlisted: Boolean(mix & 8),
+    Array.from({ length: 24 }, (_, mix) => ({
+      zoneLost: [undefined, "CI", "Gateway"][mix % 3],
+      policiesOff: Boolean(Math.floor(mix / 3) & 1),
+      portBlocked: Boolean(Math.floor(mix / 3) & 2),
+      unlisted: Boolean(Math.floor(mix / 3) & 4),
     })),
   )("name every fault of %o and nothing of the router's", async (fault) => {
     const controller = fakeController()
@@ -256,11 +257,9 @@ describe("the rules a refused check names", () => {
       name: "Garage lab",
       network_ids: [],
     })
-    if (fault.zoneMissing) {
-      controller.state.zones = controller.state.zones.filter(
-        (zone) => zone.zone_key !== "gateway",
-      )
-    }
+    controller.state.zones = controller.state.zones.filter(
+      (zone) => zone.name !== fault.zoneLost,
+    )
     if (fault.policiesOff) {
       for (const policy of controller.state.policies) {
         policy.enabled = false
@@ -284,18 +283,23 @@ describe("the rules a refused check names", () => {
     )
     expect(JSON.stringify(said)).not.toMatch(/Garage|10\.9\.|192\.168|02:/)
     const has = (list: string[], rule: string) => list.includes(rule)
+    const lost = fault.zoneLost !== undefined
     expect({
-      zone: has(said.failed, "CI, Internal, Gateway and External zones"),
+      ciZone: has(said.failed, "CI zone"),
+      zones: has(said.failed, "CI, Internal, Gateway and External zones"),
       everyPolicyUnmade: has(said.unchecked, "every policy"),
+      internetUnmade: has(said.unchecked, "policy internet"),
       orderUnmade: has(said.unchecked, "policy order"),
       internetOff: has(said.failed, "policy internet"),
       portFailed: has(said.failed, "node switch port"),
       portUnmade: has(said.unchecked, "node switch port"),
     }).toEqual({
-      zone: fault.zoneMissing,
-      everyPolicyUnmade: fault.zoneMissing,
-      orderUnmade: fault.zoneMissing,
-      internetOff: fault.policiesOff && !fault.zoneMissing,
+      ciZone: fault.zoneLost === "CI",
+      zones: lost,
+      everyPolicyUnmade: fault.zoneLost === "Gateway",
+      internetUnmade: fault.zoneLost === "CI",
+      orderUnmade: lost,
+      internetOff: fault.policiesOff && !lost,
       portFailed: fault.portBlocked && !fault.unlisted,
       portUnmade: fault.unlisted,
     })

@@ -46,21 +46,53 @@ test("takes a refused connection as sent", async () => {
   ).resolves.toBeUndefined()
 })
 
-test("goes to port 22 and gives up on a node that never answers", async () => {
+// Runs a connect with every socket it opens at hand.
+const watched = async (
+  work: (opened: Socket[], asked: unknown[]) => Promise<void>,
+) => {
   const connect = Socket.prototype.connect
+  const opened: Socket[] = []
   const asked: unknown[] = []
   Socket.prototype.connect = function (this: Socket, ...args: unknown[]) {
+    opened.push(this)
     asked.push(args)
     return connect.apply(this, args as Parameters<typeof connect>)
   } as typeof connect
   try {
-    await connectOnce("node.invalid", { lookup: silent })
+    await work(opened, asked)
   } finally {
     Socket.prototype.connect = connect
   }
+}
 
-  expect(JSON.stringify(asked)).toContain('"port":22,')
+test("goes to port 22 and gives up on a node that never answers", async () => {
+  await watched(async (_opened, asked) => {
+    await connectOnce("node.invalid", { lookup: silent })
+
+    expect(JSON.stringify(asked)).toContain('"port":22,')
+  })
 }, 4_000)
+
+test("gives a late lookup no new time", async () => {
+  await watched(async (opened) => {
+    // The name answers after two seconds, then the node says nothing: the
+    // TCP handle is told the attempt is under way and never reports back.
+    const late: LookupFunction = (_host, _options, answer) => {
+      setTimeout(() => {
+        const { _handle: handle } = opened[0] as unknown as {
+          _handle: { connect: () => number }
+        }
+        handle.connect = () => 0
+        answer(null, "127.0.0.1", 4)
+      }, 2_000)
+    }
+    const started = Date.now()
+
+    await connectOnce("node.invalid", { lookup: late })
+
+    expect(Date.now() - started).toBeLessThan(4_000)
+  })
+}, 6_000)
 
 test("tries only one of the addresses a name has", async () => {
   const server = await listen()

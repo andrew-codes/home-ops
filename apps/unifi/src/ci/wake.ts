@@ -33,11 +33,14 @@ const connectOnce = (
       autoSelectFamily: false,
       ...overrides,
     })
+    // Not socket.setTimeout: that counts idle time, and starts again once the
+    // name is looked up.
+    const deadline = setTimeout(() => done(), CONNECT_TIMEOUT_MS)
     const done = (): void => {
+      clearTimeout(deadline)
       socket.destroy()
       resolve()
     }
-    socket.setTimeout(CONNECT_TIMEOUT_MS, done)
     socket.once("connect", done)
     socket.once("error", done)
   })

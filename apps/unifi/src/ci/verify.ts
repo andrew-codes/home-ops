@@ -92,7 +92,16 @@ const verifyCi = (
       unchecked: true,
     })
     checks.push(
-      skipped("every policy", "every policy is in place as planned"),
+      // Without the Internal, External and Gateway zones there is no list of
+      // policies to name.
+      ...(wanted
+        ? wanted.map((policy) =>
+            skipped(
+              policyRule(policy, observed.zones),
+              `policy "${policy.name}" is in place as planned`,
+            ),
+          )
+        : [skipped("every policy", "every policy is in place as planned")]),
       skipped(
         "each policy ours and listed once",
         "each policy of ours is the one it is named for, once",
