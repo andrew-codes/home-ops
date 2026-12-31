@@ -17,7 +17,10 @@ for file in pathlib.Path("/sys/block").glob("loop*/loop/backing_file"):
 print(*filter(leftovers.ended, owners))
 END
 )
-loop_devices=(--device /dev/loop-control --env LOOP_DEVICES=15580-15611 --env HOME_OPS_TEST_RUN --env "ENDED_RUNS=$ended_runs"
+# Runs take turns to add and remove a device, by a lock in a volume that they all have.
+docker volume create --label home-ops.test-run=kept home-ops-loop-devices >/dev/null
+loop_devices=(--device /dev/loop-control -v home-ops-loop-devices:/var/lib/loop-devices --env LOOP_DEVICES=15580-15611
+  --env HOME_OPS_TEST_RUN --env "ENDED_RUNS=$ended_runs"
   --cap-add SYS_ADMIN --security-opt apparmor=unconfined --tmpfs /sys/dev/block)
 for number in $(seq 15580 15611); do
   loop_devices+=(--device-cgroup-rule "b 7:$number rwm")

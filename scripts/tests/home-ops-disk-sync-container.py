@@ -49,8 +49,8 @@ LOOPS = range(FIRST, LAST + 1)
 # kernel tells each loop device's file, so the next run can tell what a killed one left.
 OWN = "disk-sync-test.%s."
 OUR = OWN % os.environ["HOME_OPS_TEST_RUN"]
-# What Linux says of a device that is not there. Two runs can remove what a third one left.
-GONE = errno.ENXIO, errno.ENODEV
+# A volume that all runs on this computer share, from home-ops-loop-devices.sh.
+SHARED = "/var/lib/loop-devices"
 # All of a drive, and the one place in it that a test may write.
 SIZE = 256 * MIB
 PLACE, PLACE_END = 128 * MIB, 208 * MIB
@@ -70,8 +70,8 @@ SHORT = {"SECONDS": 1, "LOOK": 60, "LIMIT": 30, "SLOW": 5000000, "STALLED": 1000
 # KILL_AT="function:count" kills the process as soon as that call of the function has been made. The writes of 1 MiB are
 # counted apart from the smaller ones: HOLD="size:count" makes one take 512 ms, and CUT="size:count" writes only half of
 # one when it has that size. WRITES names a file that gets two microseconds for each write of 1 MiB: when its thread last
-# read the clock, and when it began. READ_US is how much longer each read of the look takes. SWAP="file>file" puts one
-# file in the place of another when the drive is opened by its lasting name.
+# read the clock, and when it began. READ_US is how much longer each read of the look takes, and CUT_READ the size of those
+# that read only half. SWAP="file>file" puts one file in the place of another when the drive is opened by its lasting name.
 SLOW_DRIVE_SOURCE = r"""
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -119,7 +119,11 @@ int fdatasync(int file) {
 ssize_t preadv64v2(int file, const struct iovec *to, int count, off64_t offset, int flags) {
   ssize_t (*real)(int, const struct iovec *, int, off64_t, int) = dlsym(RTLD_NEXT, "preadv64v2");
   if (getenv("READ_US")) usleep(atol(getenv("READ_US")));
-  return real(file, to, count, offset, flags);
+  struct iovec part = *to;
+  char what[32];
+  sprintf(what, "%zu", part.iov_len);
+  if (getenv("CUT_READ") && !strcmp(getenv("CUT_READ"), what)) part.iov_len /= 2;
+  return real(file, &part, count, offset, flags);
 }
 
 int open64(const char *path, int flags, ...) {
@@ -165,10 +169,10 @@ def setUpModule():
     subprocess.run(["gcc", "-shared", "-fPIC", "-o", str(SLOW_DRIVE), str(source), "-ldl"], check=True)
     NAMES.mkdir(parents=True, exist_ok=True)
     remove_left(os.environ["ENDED_RUNS"].split())
-    # What every node has besides: the drive it starts from with a partition, and a SATA drive.
+    # What every node has besides: the drive it starts from with a partition, and a SATA drive, whose model Linux cuts.
     say("259:0", "eui.6479a7fff0000001", "Sabrent Rocket 4.0 Plus")
     (FACTS / "259:1").mkdir()
-    say("8:0", None, "WD_BLACK SN850X 2000GB")
+    say("8:0", None, "WDC WD40EFRX-68N")
 
 
 def say(number, wwid, model):
@@ -185,6 +189,10 @@ def say(number, wwid, model):
 def make_node(name, number):
     Path(name).unlink(missing_ok=True)
     os.mknod(name, 0o600 | stat.S_IFBLK, number)
+
+
+def there(minor):
+    return Path("/sys/block/loop%d" % minor).exists()
 
 
 def ours(minor, owner):
@@ -215,25 +223,43 @@ def control(request, minor):
         fcntl.ioctl(loops, request, minor)
 
 
+@contextmanager
+def alone():
+    """No other run adds or removes a loop device meanwhile. Linux removes one by its number, which can be another run's by
+    then."""
+    shared = os.open(SHARED, os.O_RDONLY)
+    try:
+        fcntl.flock(shared, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(shared)
+
+
 def remove(minor, owner):
-    """Removes the loop device of a run, once nothing has it open. Linux keeps one that was added for good."""
+    """Removes this loop device, if it is that run's."""
+    with alone():
+        if ours(minor, owner):
+            clear(minor)
+            delete(minor)
+
+
+def clear(minor):
+    """Takes the file out of this loop device, once nothing has it open."""
+    with loop(minor) as opened:
+        fcntl.ioctl(opened, 0x4C01)  # LOOP_CLR_FD
+
+
+def delete(minor):
+    """Waits for the last file that is open. Linux keeps a loop device that was added for good."""
     def gone():
         try:
             control(0x4C81, minor)  # LOOP_CTL_REMOVE
         except OSError as error:
-            if error.errno == errno.EBUSY:
-                return False
-            if error.errno not in GONE:
+            if error.errno != errno.EBUSY:
                 raise
+            return False
         return True
 
-    try:
-        with loop(minor) as opened:
-            if ours(minor, owner):
-                fcntl.ioctl(opened, 0x4C01)  # LOOP_CLR_FD, which waits for the last file that is open.
-    except OSError as error:
-        if error.errno not in GONE:
-            raise
     if not wait_for(gone):
         raise OSError("loop device %d is still in use" % minor)
 
@@ -242,23 +268,19 @@ def remove_left(ended):
     """Removes the loop devices that these runs left, and no other."""
     for minor in LOOPS:
         for owner in ended:
-            if ours(minor, owner):
-                remove(minor, owner)
+            remove(minor, owner)
 
 
 def fit(name, file, partitions=False):
     """Makes a drive with these bytes, and returns its number. The file is not open to write in the end."""
-    for minor in LOOPS:
-        try:
-            control(0x4C80, minor)  # LOOP_CTL_ADD
-            make_node(name, os.makedev(7, minor))
-            with open(name, "r+b", buffering=0) as opened:
-                attach(opened, file, partitions)
-            return minor
-        except OSError as error:
-            # The number is somebody else's, or still that of one that another run removes.
-            if error.errno not in (errno.EEXIST, *GONE):
-                raise
+    with alone():
+        for minor in LOOPS:
+            with suppress(FileExistsError):
+                control(0x4C80, minor)  # LOOP_CTL_ADD
+                make_node(name, os.makedev(7, minor))
+                with open(name, "r+b", buffering=0) as opened:
+                    attach(opened, file, partitions)
+                return minor
     raise OSError("no loop device is free")
 
 
@@ -312,6 +334,11 @@ class Drive:
         for fact in (kernel / "stat", kernel / "diskseq", *kernel.glob(kernel.name + "p*")):
             (FACTS / self.number() / fact.name).symlink_to(fact)
         (NAMES / ("nvme-" + wwid)).symlink_to(self.name)
+
+    def fill(self):
+        """Gives the device its file again. Without one, nothing tells whose it is, and it stays."""
+        with open(self.name, "r+b", buffering=0) as device:
+            attach(device, self.bytes)
 
     def take_out(self):
         if self.fitted_here:
@@ -638,20 +665,23 @@ class DiskSync(SentToTheNode):
 
     # "chosen in a way that cannot hit the Sabrent or any drive that holds data"
     def test_only_the_one_drive_of_that_model_is_taken(self):
+        fitted = [self.drive]
+
         def another():
-            other = Drive("/dev/nvme2n1", "eui.e8238fa6bf530001001b448b41000002")
-            self.addCleanup(other.close)
+            fitted.append(Drive("/dev/nvme2n1", "eui.e8238fa6bf530001001b448b41000002"))
+            self.addCleanup(fitted[-1].close)
 
         def unknown():
-            (FACTS / self.drive.number() / "wwid").unlink()
+            (FACTS / fitted[-1].number() / "wwid").unlink()
 
         none = "the test stopped on the node: 0 drives can be the new one"
         cases = {
             "it is the Sabrent": (lambda: self.drive.identify(WWID, "Sabrent Rocket 4.0 Plus"), none),
             "it is another model of the maker": (lambda: self.drive.identify(WWID, "WD_BLACK SN850 2TB"), none),
             "it is the same model of another size": (lambda: self.drive.identify(WWID, "WD_BLACK SN850X 4000GB"), none),
-            "it has no identity": (unknown, none),
+            "it has no identity": (unknown, "the test stopped on the node: the new drive has no identity"),
             "two can be it": (another, none.replace("0", "2")),
+            "two can be it, and the other one has no identity": (unknown, none.replace("0", "2")),
         }
         # The one with a heatsink is that drive too.
         self.drive.identify(WWID, "WD_BLACK SN850X HS 2000GB")
@@ -659,6 +689,7 @@ class DiskSync(SentToTheNode):
         for what, (change, said) in cases.items():
             with self.subTest(what):
                 self.fit_another()
+                fitted[0] = self.drive
                 change()
                 status, kept = self.run_job()
                 self.assertEqual(status, 1, kept)
@@ -703,6 +734,14 @@ class DiskSync(SentToTheNode):
         self.drive.write(100 * MIB, b"\0")
         self.drive.identify(other)
         self.refuse("a copy of a tested drive", "the drive is not blank")
+
+    # A failing drive can give a part of a read and report no error. The rest of the memory it goes to holds zeros.
+    def test_what_a_read_left_out_is_not_taken_for_zeros(self):
+        for what, size, place in (("the mark's block", 4096, PLACE + 3000),
+                                  ("the end of the drive", 4 * MIB - 4096, SIZE - 1)):
+            self.fit_another()
+            self.drive.write(place, b"\1")
+            self.refuse("something in the part of %s that was not read" % what, "a read was cut short", {"CUT_READ": size})
 
     # A path and a number go to whichever drive Linux finds there.
     def test_another_drive_under_its_name_is_not_written(self):
@@ -820,6 +859,7 @@ class DiskSync(SentToTheNode):
             with mock.patch.object(NODE.subprocess, "run", create):
                 self.assertEqual(NODE.give(state, "create", "{}")["said"], "Device or resource busy")
             self.assertEqual([os.pread(one.fileno(), 8, 512) for one in (self.drive.bytes, other)], [label, bytes(8)])
+        self.drive.fill()
         # The command goes on when only the program is killed.
         self.fit_another()
         self.assertEqual(self.run_job()[0], 0)
@@ -877,6 +917,9 @@ class DiskSync(SentToTheNode):
 class ThisComputer(unittest.TestCase):
     """The tests leave the computer they run on as it was."""
 
+    # A run that is over.
+    OVER = "0a1b2c3d.4321.98765.1790000000"
+
     # The container may make device nodes, so only its rules keep it from this computer's own drives. No drive has the number
     # that is asked for here: with a rule that allows too much, Linux finds none, and still no real drive is opened.
     def test_a_drive_that_is_not_for_the_tests_cannot_be_opened(self):
@@ -888,29 +931,48 @@ class ThisComputer(unittest.TestCase):
     # "removes what a killed one leaves" and "stop or remove only the processes, containers, networks and folders your own run
     # started, by the id it recorded" (AGENTS.md)
     def test_only_what_an_ended_run_left_is_removed(self):
-        def there(minor):
-            return Path("/sys/block/loop%d" % minor).exists()
-
-        over = "0a1b2c3d.4321.98765.1790000000"
         used = Drive()
         self.addCleanup(used.close)
-        for idle in LOOPS:
-            with suppress(FileExistsError):
-                control(0x4C80, idle)
-                break
-        self.addCleanup(lambda: there(idle) and control(0x4C81, idle))
-        with tempfile.NamedTemporaryFile(prefix=OWN % over, dir=STORE) as file:
-            file.truncate(MIB)
-            stale = fit("/dev/stale", file)
+        idle, stale = self.add_idle(), self.leave_one()
         remove_left([])
         self.assertTrue(there(stale))
-        remove_left([over])
+        remove_left([self.OVER])
         self.assertEqual([there(minor) for minor in (stale, used.minor, idle)], [False, True, True])
 
+    # Two runs can find what a third one left. When the second one comes to it, the number can be another run's.
+    def test_a_loop_device_that_got_the_number_of_a_removed_one_stays(self):
+        stale = self.leave_one()
+        second = threading.Thread(target=remove_left, args=([self.OVER],))
+        with alone():
+            second.start()
+            second.join(0.5)
+            self.assertTrue(second.is_alive(), "it did not wait for its turn")
+            clear(stale)
+            delete(stale)
+            self.assertEqual(self.add_idle([stale]), stale)
+        second.join()
+        self.assertTrue(there(stale))
+
     def test_a_loop_device_that_cannot_be_removed_is_an_error(self):
-        refused = OSError(errno.EPERM, "")
+        drive, refused = Drive(), OSError(errno.EPERM, "")
+        self.addCleanup(drive.close)
+        self.addCleanup(drive.fill)
         with mock.patch.object(sys.modules[__name__], "control", side_effect=refused), self.assertRaises(PermissionError):
-            remove(FIRST, "nobody")
+            remove(drive.minor, os.environ["HOME_OPS_TEST_RUN"])
+
+    def leave_one(self):
+        """The number of a loop device that an ended run left."""
+        with tempfile.NamedTemporaryFile(prefix=OWN % self.OVER, dir=STORE) as file:
+            file.truncate(MIB)
+            return fit("/dev/stale", file)
+
+    def add_idle(self, numbers=LOOPS):
+        """The number of a new loop device that has no file yet."""
+        for minor in numbers:
+            with suppress(FileExistsError):
+                control(0x4C80, minor)
+                self.addCleanup(delete, minor)
+                return minor
 
 
 class Verdict(unittest.TestCase):
@@ -1003,7 +1065,8 @@ class OnlyTheNewDrive(unittest.TestCase):
     after the last check."""
 
     def test_every_node_with_up_to_three_drives(self):
-        models = (MODEL, "WD_BLACK SN850X HS 2000GB", "WD_BLACK SN850X 4000GB", "Sabrent Rocket 4.0 Plus", None)
+        nameless = MODEL + " without an identity"
+        models = (MODEL, "WD_BLACK SN850X HS 2000GB", nameless, "WD_BLACK SN850X 4000GB", "Sabrent Rocket 4.0 Plus", None)
         counted = 0
         for fitted in itertools.chain.from_iterable(itertools.product(models, repeat=count) for count in range(4)):
             with tempfile.TemporaryDirectory() as folder, mock.patch.object(NODE, "FACTS", folder + "/"):
@@ -1011,17 +1074,18 @@ class OnlyTheNewDrive(unittest.TestCase):
                     facts = Path(folder, "259:%d" % number)
                     (facts / "device").mkdir(parents=True)
                     if model:
-                        (facts / "device/model").write_text(model + "\n")
-                        (facts / "wwid").write_text("eui.%d\n" % number)
-                right = ["eui.%d" % number for number, model in enumerate(fitted) if model in models[:2]]
+                        (facts / "device/model").write_text((MODEL if model == nameless else model) + "\n")
+                        if model != nameless:
+                            (facts / "wwid").write_text("eui.%d\n" % number)
+                right = ["eui.%d" % number for number, model in enumerate(fitted) if model in models[:3]]
                 try:
                     chosen = [NODE.new_drive()]
                 except NODE.Stopped:
                     chosen = []
                 counted += 1
-                if chosen != (right if len(right) == 1 else []):
+                if chosen != (right if len(right) == 1 and nameless not in fitted else []):
                     self.fail("%s was chosen from %s" % (chosen, fitted))
-        self.assertEqual(counted, 1 + 5 + 5 ** 2 + 5 ** 3)
+        self.assertEqual(counted, 1 + 6 + 6 ** 2 + 6 ** 3)
 
     # The real look on real files of eight bytes, with a place from the third one on and a mark of one byte, read in steps of
     # each size. A 1 is somebody's byte, and a 2 the mark.

@@ -87,13 +87,9 @@ def number(device):
     return '%d:%d' % (os.major(device.st_rdev), os.minor(device.st_rdev))
 
 
-def identity(number):
-    """The model and the lasting identity of the drive that has this number now."""
-    facts = []
-    for name in ('device/model', 'wwid'):
-        with open(FACTS + number + '/' + name) as fact:
-            facts.append(fact.read().strip())
-    return facts
+def fact(number, name):
+    """What the kernel says of the drive that has this number now."""
+    return Path(FACTS + number, name).read_text().strip()
 
 
 def new_drive():
@@ -101,20 +97,23 @@ def new_drive():
     found = []
     for number in os.listdir(FACTS):
         try:
-            model, wwid = identity(number)
-        except OSError:  # A partition, or no NVMe drive.
-            continue
-        if MODEL.fullmatch(model):
-            found.append(wwid)
+            # Only an NVMe drive can have the whole name: the kernel keeps 16 characters of the model of a SATA or USB one.
+            if MODEL.fullmatch(fact(number, 'device/model')):
+                found.append(number)
+        except FileNotFoundError:  # A partition, or a device without a model.
+            pass
     if len(found) != 1:
         raise Stopped('%d drives can be the new one' % len(found))
-    return found[0]
+    try:
+        return fact(found[0], 'wwid')
+    except OSError:
+        raise Stopped('the new drive has no identity')
 
 
 def certain(device, wwid):
     """Stops unless this is the drive with that identity. Its name can lead to another drive than when it was made, also to
     one with the same path and number."""
-    if not stat.S_ISBLK(device.st_mode) or identity(number(device))[1] != wwid:
+    if not stat.S_ISBLK(device.st_mode) or fact(number(device), 'wwid') != wwid:
         raise Stopped('the drive is another one now')
 
 
@@ -133,6 +132,11 @@ def mark(wwid):
     return ('home-ops disk-sync test of %s: measured to its end' % wwid).encode().rjust(MARK_BYTES, b'\0')
 
 
+def read_whole(file, block, offset):
+    if os.preadv(file, [block], offset) != len(block):
+        raise Stopped('a read was cut short')
+
+
 def only_zeros(direct, start, end):
     zeros = bytes(LOOK_BYTES)
 
@@ -140,8 +144,7 @@ def only_zeros(direct, start, end):
         length = min(LOOK_BYTES, end - at)
         # Direct I/O needs memory aligned to the drive's blocks, which a mapping is.
         block = mmap.mmap(-1, LOOK_BYTES)
-        if os.preadv(direct, [memoryview(block)[:length]], at) != length:
-            raise Stopped('a read was cut short')
+        read_whole(direct, memoryview(block)[:length], at)
         return block[:length] == zeros[:length]
 
     # Two at once: the drive reads for one while the other is compared, and 2 TB take half the time.
@@ -169,7 +172,7 @@ def look(direct, wwid):
     writes that stays the same as long as this is true."""
     count = writes(direct)
     with mmap.mmap(-1, MARK_BYTES) as block:
-        os.preadv(direct, [block], PLACE)
+        read_whole(direct, block, PLACE)
         held = block[:]
     size = os.lseek(direct, 0, os.SEEK_END)
     if not (held in (mark(wwid), bytes(MARK_BYTES)) and only_zeros(direct, 0, PLACE)
