@@ -264,11 +264,11 @@ To undo it, run these on the NAS as root. Let no deploy with the `storage-guard`
 
 1. Run `midclt call initshutdownscript.query`. Look for each entry whose comment starts with `storage-guard`, or whose `command` or `script` names `inet storage_guard` or `storage-guard-`. There must be none, or only the one whose comment is `storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)`. Note its `id`. Otherwise stop and find out why.
 2. Run `nft list tables`. When it lists `table inet storage_guard`, run `nft -j list table inet storage_guard`. Its `table` record must hold `"comment": "home-ops storage-guard"`, with nothing more inside the quotes. Note the `handle` in that record. Otherwise stop. Do not judge by the text listing: it prints a comment unescaped.
-3. Split `<health-dir>` into its parent and its last part, and run `find <parent> -maxdepth 1 -name <last-part> -printf '%y\n'`. No output and no error means the directory is not there, so there is no script: go to step 4. When it prints `d`, run `find <health-dir> -maxdepth 1 -name 'storage-guard-*.sh' -printf '%y %p\n'`. Anything else: stop. No output and no error from the second command means there is no script. Each of its lines must start with `f`, a regular file, and `head -n 1` of each file must be `# home-ops storage-guard start-up script (apps/truenas)`. Otherwise stop.
+3. Find each script directory. The play resolves links, so a script is not always under `<health-dir>` as configured. Run `realpath -m -- <health-dir>`. When step 1 found the entry, also take the directory of the script path in its `command`. Each of these `<dir>` must be under `/mnt/<pool>/`, and `realpath -m -- <dir>` must print `<dir>` itself. Otherwise stop. Then, for each `<dir>`, split it into its parent and its last part, and run `find <parent> -maxdepth 1 -name <last-part> -printf '%y\n'`. No output and no error means the directory is not there, so it has no script. When it prints `d`, run `find <dir> -maxdepth 1 -name 'storage-guard-*.sh' -printf '%y %p\n'`. Anything else: stop. No output and no error from the second command means there is no script. Each of its lines must start with `f`, a regular file, and `head -n 1` of each file must be `# home-ops storage-guard start-up script (apps/truenas)`. Otherwise stop.
 4. When step 1 found the entry, run `midclt call initshutdownscript.delete <id>`.
 5. When step 2 found the table, run `nft delete table inet handle <handle>`.
 6. Run `rm` on each file that step 3 listed.
-7. Repeat steps 1 to 3. All must find nothing.
+7. Repeat steps 1 to 3, with the same directories. All must find nothing.
 
 ## Storage network
 

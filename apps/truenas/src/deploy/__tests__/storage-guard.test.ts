@@ -248,7 +248,7 @@ const tableRecord = (): { comment?: string; handle: number } =>
 
 // The steps of "Storage guard" in the README, "To undo it": read all three, stop
 // when any is not the guard's, then delete whichever is there.
-const undo = () => {
+const undo = (configured = healthDir) => {
   const found = (
     JSON.parse(midclt("initshutdownscript.query").stdout) as Entry[]
   ).filter(
@@ -268,24 +268,31 @@ const undo = () => {
     expect(table.comment).toBe(marker)
     handle = table.handle
   }
-  const directory = must(
-    `find ${path.dirname(healthDir)} -maxdepth 1 -name ${path.basename(healthDir)} -printf '%y'`,
-  )
-  expect(["", "d"]).toContain(directory)
-  const listed = directory
-    ? must(
-        `find ${healthDir} -maxdepth 1 -name 'storage-guard-*.sh' -printf '%y %p\\n'`,
-      )
-    : ""
-  const files = listed
-    .split("\n")
-    .filter(Boolean)
-    .map((line) => {
-      expect(line).toMatch(/^f /)
-      const file = line.slice(2)
-      expect(must(`head -n 1 ${file}`)).toBe(script.split("\n")[0])
-      return file
-    })
+  const saved = String(found[0]?.command ?? "").match(/script=\$\(cat (\S+)\)/)
+  const directories = new Set([
+    must(`realpath -m -- ${configured}`),
+    ...(saved ? [path.dirname(saved[1])] : []),
+  ])
+  const files = [...directories].flatMap((dir) => {
+    expect(dir).toMatch(/^\/mnt\/[^/]+\/.+/)
+    expect(must(`realpath -m -- ${dir}`)).toBe(dir)
+    const directory = must(
+      `find ${path.dirname(dir)} -maxdepth 1 -name ${path.basename(dir)} -printf '%y'`,
+    )
+    expect(["", "d"]).toContain(directory)
+    if (!directory) return []
+    return must(
+      `find ${dir} -maxdepth 1 -name 'storage-guard-*.sh' -printf '%y %p\\n'`,
+    )
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => {
+        expect(line).toMatch(/^f /)
+        const file = line.slice(2)
+        expect(must(`head -n 1 ${file}`)).toBe(script.split("\n")[0])
+        return file
+      })
+  })
   if (found.length) midclt("initshutdownscript.delete", String(found[0].id))
   if (handle) must(`ip netns exec nas nft delete table inet handle ${handle}`)
   files.forEach((file) => must(`rm ${file}`))
@@ -806,16 +813,28 @@ needsAnsible(describe, "docker")("storage guard", () => {
     must("rm /mnt/tank/out")
   }, 120_000)
 
-  it("names the resolved directory in its start-up command", () => {
+  // Source: a directory set through a link is used where the link leads, and
+  // the documented undo finds it there, also after the link moved.
+  it("registers the resolved directory through a link, and the undo finds it", () => {
+    const ours = () => entries().find((e) => e.comment === entryComment)
+    midclt("initshutdownscript.delete", String(ours()!.id))
     must("ln -sfn /mnt/tank/health /mnt/tank/via")
 
     const result = deploy("/mnt/tank/via")
 
-    expect(result.status).toBe(0)
-    expect(entries().map((e) => e.command)).toContain(entry.command)
-    must("rm /mnt/tank/via")
+    expect(result.output).toContain("start-up command registered")
+    expect(ours()?.command).toBe(entry.command)
+    must(
+      "mkdir /mnt/tank/elsewhere && ln -sfn /mnt/tank/elsewhere /mnt/tank/via",
+    )
+    undo("/mnt/tank/via")
+    expect(ours()).toBeUndefined()
+    expect(guardTable().status).not.toBe(0)
+    expect(scripts()).toEqual([])
+    must("rm /mnt/tank/via && rmdir /mnt/tank/elsewhere")
+    expect(deploy().status).toBe(0)
     writes()
-  }, 120_000)
+  }, 180_000)
 
   it("loads nothing at start-up when a link now takes the script off the pools", () => {
     dropTable()
