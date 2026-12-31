@@ -31,6 +31,7 @@ export const unrealToolsVars = (root: string) => ({
   xcode_version: "27.3",
   pillow_version: "13.0.0",
   numpy_version: "2.5.5",
+  python_package_index: `file://${root}/packages`,
   admin_home: `${root}/home`,
   epic_launcher_app: `${root}/Applications/Epic Games Launcher.app`,
   xcode_app: `${root}/Applications/Xcode.app`,

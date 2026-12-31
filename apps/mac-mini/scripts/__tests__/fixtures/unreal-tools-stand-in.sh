@@ -16,8 +16,9 @@
 #     python3 that does not, [broken-python]. [python] is the finished Python environment, made by the real venv. Others
 #     are what a deploy or devtools left there: [python-empty] a folder, [python-bare] no packages, [python-half] one of
 #     them, [python-older] another version of one, [python-unloadable] a Pillow whose compiled part does not load,
-#     [python-gone] a link to a Python that is no longer there, [python-replaced] packages for another Python
-#   wheels <folder> <Pillow's version> <NumPy's version>        the two packages as pip downloads them, with no content
+#     [python-gone] a link to a Python that is no longer there, [python-replaced] packages for another Python,
+#     [python-outside] both packages from another folder
+#   wheels <folder> <Pillow's version> <NumPy's version>        an index for pip with the two packages, with no content
 #   archive <file> <apple|developer|unsigned> <app> <version>                           an .xip archive
 set -u
 S="${UNREAL_TOOLS_STAND_IN:-}"
@@ -47,13 +48,15 @@ make_command_line_tools() { # <root of the Mac>
 make_wheel() { # <folder> <distribution> <version> <package> [module]
   local work
   work="$(mktemp -d)"
-  mkdir -p "$1" "$work/$4" "$work/$2-$3.dist-info"
+  mkdir -p "$work/$4" "$work/$2-$3.dist-info"
   echo "__version__ = '$3'" > "$work/$4/__init__.py"
   [ -z "${5:-}" ] || touch "$work/$4/$5.py"
   printf 'Metadata-Version: 2.1\nName: %s\nVersion: %s\n' "$2" "$3" > "$work/$2-$3.dist-info/METADATA"
   printf 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n' > "$work/$2-$3.dist-info/WHEEL"
   touch "$work/$2-$3.dist-info/RECORD"
-  python3 -m zipfile -c "$1/$2-$3-py3-none-any.whl" "$work"/*
+  mkdir -p "$1/$2"
+  python3 -m zipfile -c "$1/$2/$2-$3-py3-none-any.whl" "$work"/*
+  echo "<a href=\"$2-$3-py3-none-any.whl\">$2-$3-py3-none-any.whl</a>" >> "$1/$2/index.html"
   rm -r "$work"
 }
 make_wheels() { # <folder> <Pillow's version> <NumPy's version>
@@ -63,7 +66,7 @@ make_wheels() { # <folder> <Pillow's version> <NumPy's version>
 make_python() { # <root of the Mac>
   local environment="$1/home/.local/share/mac-mini/python" wheel
   "$1/devtools/python3" -m venv --without-pip "$environment"
-  for wheel in "$1/packages"/{pillow-13.0.0,numpy-2.5.5}-*.whl; do
+  for wheel in "$1/packages"/*/{pillow-13.0.0,numpy-2.5.5}-*.whl; do
     python3 -m zipfile -e "$wheel" "$environment"/lib/python3.*/site-packages
   done
 }
@@ -78,6 +81,9 @@ if [ "$name $1" = "unreal-tools-stand-in.sh setup" ]; then
   make_wheels "$root/packages" 13.0.0 2.5.5
   # Newer ones, which pip takes when a deploy does not name its versions.
   make_wheels "$root/packages" 13.0.1 2.6.0
+  # PyPI has a newer pip too, and pip notes in its cache that it saw one.
+  make_wheel "$root/packages" pip 99.0 pip
+  printf '[install]\ntarget = %s\n' "$root/shared" > "$root/pip.conf"
   make_command_line_tools "$root"
   ln -s "$root/Applications" "$root/state/applications"
   echo "$root/CommandLineTools" > "$root/state/selected"
@@ -89,8 +95,8 @@ if [ "$name $1" = "unreal-tools-stand-in.sh setup" ]; then
   cat > "$root/python3" <<PYTHON
 #!/bin/bash
 export UNREAL_TOOLS_STAND_IN="$root/state" TMPDIR="$root/tmp" PATH="$root/bin:\$PATH"
-# pip finds the packages here instead of on PyPI.
-export PIP_NO_INDEX=1 PIP_FIND_LINKS="$root/packages"
+# The account's own settings and cache of pip, which the deploy must not follow or fill.
+export PIP_TARGET="$root/shared" PIP_CONFIG_FILE="\${PIP_CONFIG_FILE-$root/pip.conf}" XDG_CACHE_HOME="$root/shared"
 xcrun python3 && exec $(command -v python3) "\$@"
 PYTHON
   chmod 755 "$root/python3"
@@ -119,6 +125,10 @@ PYTHON
           python-unloadable) echo "raise ImportError" > "$(echo "$python"/lib/python3.*/site-packages)/PIL/Image.py" ;;
           python-gone) ln -sfn "$root/gone" "$python/bin/python3" ;;
           python-replaced) mv "$python"/lib/python3.* "$python/lib/python3.0" ;;
+          python-outside)
+            mkdir "$root/outside"
+            mv "$python"/lib/python3.*/site-packages/* "$root/outside"
+            echo "$root/outside" > "$(echo "$python"/lib/python3.*/site-packages)/outside.pth" ;;
         esac ;;
       no-command-line-tools) rm -r "$root/CommandLineTools" ;;
       # Apple's python3 is a link to a framework beside it.

@@ -38,10 +38,10 @@ AGENT = MAC / "home/Library/LaunchAgents/com.getinfinitary.infinitary.work.plist
 UNREAL_STAND_IN = STAND_IN.with_name("unreal-tools-stand-in.sh")
 BREW = Path("/opt/homebrew/bin/brew")
 ARCHIVE = "/Users/operator/Xcode.xip"
-DEPLOY_VARS = (harness.REPO / "apps/mac-mini/src/deployment/vars/main.yml").read_text()
-XCODE, PILLOW, NUMPY = (re.search(r'^%s_version: "?([^"\n]+)' % name, DEPLOY_VARS, re.M).group(1)
+DEPLOY_VARS = harness.REPO / "apps/mac-mini/src/deployment/vars/main.yml"
+XCODE, PILLOW, NUMPY = (re.search(r'^%s_version: "?([^"\n]+)' % name, DEPLOY_VARS.read_text(), re.M).group(1)
                         for name in ("xcode", "pillow", "numpy"))
-# What pip downloads for the Mac, which this container cannot reach PyPI for.
+# Stands in for PyPI, which this container cannot reach.
 PACKAGES = MAC / "packages"
 # Ansible and the rest of the container keep the real time.
 LAUNCHER_HOOK = """
@@ -156,8 +156,8 @@ def start_mac(host_key):
     key.chmod(0o600)
     config = harness.FIXTURE / "sshd_config"
     config.write_text("ListenAddress 127.0.0.1\nHostKey %s\nPasswordAuthentication no\nLogLevel VERBOSE\n"
-                      "SetEnv CREW_TOOLS_STAND_IN=%s UNREAL_TOOLS_STAND_IN=%s PIP_NO_INDEX=1 PIP_FIND_LINKS=%s "
-                      "PATH=%s:/usr/bin:/bin\n" % (key, MAC / "state", MAC / "state", PACKAGES, MAC / "bin"))
+                      "SetEnv CREW_TOOLS_STAND_IN=%s UNREAL_TOOLS_STAND_IN=%s PATH=%s:/usr/bin:/bin\n"
+                      % (key, MAC / "state", MAC / "state", MAC / "bin"))
     Path("/run/sshd").mkdir(exist_ok=True)
     run("/usr/sbin/sshd", "-f", str(config), "-E", str(SSHD_LOG))
 
@@ -202,6 +202,11 @@ class Journey(unittest.TestCase):
         if replacements != 1:
             raise RuntimeError("The repository host fingerprint was not found once.")
         host_reader.write_text(source)
+        source, replacements = re.subn("^python_package_index: .+$", "python_package_index: file://%s" % PACKAGES,
+                                       DEPLOY_VARS.read_text(), flags=re.M)
+        if replacements != 1:
+            raise RuntimeError("The package index was not found once.")
+        DEPLOY_VARS.write_text(source)
         # A key of the account's own, where ssh looks by itself and where the account's configuration names it.
         account_private, cls.account_public = harness.key_pair("account")
         cls.account = {"id_ed25519": account_private, "config": "Host *\n  IdentityFile %s/id_ed25519\n" % ACCOUNT}

@@ -103,7 +103,7 @@ against the one in 1Password. It reads no SSH configuration of the account, and 
 | Tool                                     | How it gets there                                                                                            | What the check proves                                                                                            |
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
 | Epic Games Launcher                      | Homebrew's `epic-games` cask. The launcher updates itself afterwards.                                        | An app that Epic signed is in `/Applications` or the admin's own `Applications` folder and holds its program.    |
-| Python with Pillow and NumPy             | `pip`, into an environment of its own. See [Python for a project's scripts](#python-for-a-projects-scripts). | It imports both, each in the version that `vars/main.yml` names.                                                 |
+| Python with Pillow and NumPy             | `pip`, into an environment of its own. See [Python for a project's scripts](#python-for-a-projects-scripts). | It imports both from its own folder, each in the version that `vars/main.yml` names.                             |
 | Xcode, in the version of `xcode_version` | An `.xip` file from Apple that is already on the Mac                                                         | This version is in `/Applications` and selected. Its license is accepted and its first launch is done.           |
 | Metal toolchain                          | `xcodebuild -downloadComponent MetalToolchain`, which needs no Apple Account                                 | The compiler builds a tiny shader. Xcode can call the toolchain installed while the compiler still does not run. |
 
@@ -124,9 +124,9 @@ The deploy, the full one included, needs the `.xip` only when this version of Xc
 3. It expands the file into a new folder in the admin's cache folder. It stops if the file holds another version. At the end it removes that folder.
 4. It moves the old Xcode aside and puts the new one in `/Applications`. If that fails, the old one goes back and is selected again.
 5. It accepts the license, does the first launch and then selects Xcode. In the other order, `git` and `python3` refuse to run for the whole Mac until the license is accepted.
-6. It removes the old Xcode.
+6. It removes the old Xcode. A row of `verify` fails while one that a stopped deploy moved aside is left.
 
-The deploy never changes or deletes the `.xip`. It refuses a file that lies in an app or a Python environment it is about to remove, also when the path leads there through a link, because everything in that folder goes too. A second run changes nothing. If a run stops, the next one finishes what is left. The download of the Metal toolchain stops after 10 minutes (`metal_download_minutes`) and says so. Deploy again to try it once more.
+The deploy never changes or deletes the `.xip`. It refuses a path that leads through an app or a Python environment it is about to remove. Everything in that folder goes, and that includes a link on the way to the file. A second run changes nothing. If a run stops, the next one finishes what is left. The download of the Metal toolchain stops after 10 minutes (`metal_download_minutes`) and says so. Deploy again to try it once more.
 
 A deploy that was killed leaves its folder in the cache folder. The name starts with `mac-mini-xcode.`. No later deploy removes it. The folder can hold the `.xip` or another file you need, so move those out first. Then delete the folder when no deploy runs.
 
@@ -148,9 +148,9 @@ A script that starts `python3` by name finds the same one when that folder comes
 PATH="$HOME/.local/share/mac-mini/python/bin:$PATH" <command>
 ```
 
-A plain `python3` in the admin's shell is devtools' own. It lies in the Nix store, where nothing can be added to it, so it imports neither package. The deploy makes a virtual environment on top of it and changes no other Python on the Mac.
+A plain `python3` in the admin's shell is devtools' own. It lies in the Nix store, where nothing can be added to it, so it imports neither package. The deploy makes a virtual environment on top of it and changes no other Python on the Mac. Both packages come from PyPI. The deploy ignores the settings of `pip` on the Mac and leaves nothing in its cache.
 
-The versions are `pillow_version` and `numpy_version` in `src/deployment/vars/main.yml`. To move to another one, change it there and deploy. The deploy makes the environment again when it does not import both in these versions, for example after devtools moved to a newer Python. Everything in its folder goes then, so install nothing else there and add a package to the deploy instead.
+The versions are `pillow_version` and `numpy_version` in `src/deployment/vars/main.yml`. To move to another one, change it there and deploy. The deploy makes the environment again when it does not import both in these versions from its own folder, for example after devtools moved to a newer Python. Everything in the folder goes then, so install nothing else there and add a package to the deploy instead. If the folder is a link, the deploy removes only the link. If `~/.local/share/mac-mini` is a link, the deploy stops and removes nothing.
 
 ## Restricted repository access
 

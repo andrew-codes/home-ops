@@ -33,16 +33,26 @@
       failed_when: false
 
     # An app or a Python environment that is replaced goes with everything in it, and so does an old Xcode that a killed
-    # deploy left aside. The folders themselves are compared: a link or another case gives one folder several paths.
+    # deploy left aside. The archive's path is walked from / with its links followed one at a time, because a link that
+    # lies in such a folder goes too. The folders themselves are compared: another case gives one folder several paths.
     - name: Require the Xcode archive outside the folders this deploy removes
       ansible.builtin.shell: |
         archive={{ xcode_xip | quote }}
         [ -e "$archive" ] || exit 0
-        folder="$(realpath "$archive")" || exit 1
-        until [ "$folder" = / ]; do
-          folder="$(dirname "$folder")"
+        place= rest="$archive"
+        while [ -n "$rest" ]; do
+          name="${rest%%/*}"
+          rest="${rest#"$name"}"
+          rest="${rest#/}"
+          if link="$(readlink "$place/$name")"; then
+            case "$link" in /*) place= ;; esac
+            rest="$link/$rest"
+            continue
+          fi
+          place="$place/$name"
           for gone in {{ removed | map('quote') | join(' ') }}; do
-            [ ! "$folder" -ef "$gone" ] || { echo "$archive lies in $gone. Move it to another folder first." >&2; exit 1; }
+            [ ! "$place" -ef "$gone" ] ||
+              { echo "The path $archive leads through $gone. Move the archive to another folder first." >&2; exit 1; }
           done
         done
       become: false
@@ -66,33 +76,38 @@
         HOMEBREW_NO_ANALYTICS: "1"
       when: epic_launcher.rc != 0
 
-    # Before Xcode, whose archive only a person can bring. What is in the folder goes first: a killed deploy can leave
-    # half an environment there, and an update of devtools can leave one whose packages are for an older Python.
+    # Before Xcode, whose archive only a person can bring. What is there goes first: a killed deploy can leave half an
+    # environment, and an update of devtools can leave one whose packages are for an older Python. rm removes a link and
+    # not what it leads to, where venv --clear empties the folder behind it.
     - name: Make the Python environment
-      ansible.builtin.command:
-        argv:
-          [
-            "{{ devtools_runtimes.python3 }}",
-            -m,
-            venv,
-            --clear,
-            "{{ unreal_python_folder }}",
-          ]
+      ansible.builtin.shell: |
+        environment={{ unreal_python_folder | quote }}
+        parent="$(dirname "$environment")"
+        [ ! -L "$parent" ] ||
+          { echo "$parent is a link, so the deploy removes nothing in it. Put a folder in its place." >&2; exit 1; }
+        rm -rf "$environment" && {{ devtools_runtimes.python3 | quote }} -I -m venv "$environment"
       become: false
       register: python_made
       when: python_environment.rc != 0
 
     # Wheels only: without one for this Python, pip would build a package here with whatever compiler is selected.
+    # --isolated leaves out pip's variables and the null device its settings files, which can name another folder.
     - name: Install Pillow and NumPy
       ansible.builtin.command:
         argv:
           - "{{ unreal_python }}"
+          - -I
           - -m
           - pip
+          - --isolated
           - install
+          - --no-cache-dir
+          - --index-url={{ python_package_index }}
           - "--only-binary=:all:"
           - pillow=={{ pillow_version }}
           - numpy=={{ numpy_version }}
+      environment:
+        PIP_CONFIG_FILE: /dev/null
       become: false
       when: python_environment.rc != 0
 
