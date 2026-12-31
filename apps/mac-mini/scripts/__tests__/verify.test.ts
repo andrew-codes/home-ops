@@ -16,6 +16,10 @@ import {
   inheritedCache,
   itemFile,
 } from "../../test-support/crew-tools-mac"
+import {
+  layOutUnrealMac,
+  unrealToolsVars,
+} from "../../test-support/unreal-tools-mac"
 import healthy from "./fixtures/healthy-readings.json"
 import sshdPolicies from "./fixtures/sshd-policy-readings.json"
 import sudoPolicies from "./fixtures/sudo-policy-readings.json"
@@ -40,22 +44,29 @@ const crewToolsStandIn = path.join(
 // instead, so the play's own PASS and FAIL logic runs on realistic output without a Mac.
 const operatorKey =
   "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOPERATORKEYONEXXXXXXXXXXXXXXXXXXXXXXXXXXXX firstmate"
+/** The command that the play itself runs for one of its readings. */
+const ownProbe = (name: string) =>
+  new RegExp(`^ {6}${name}: "?(.*?)"?$`, "m").exec(
+    readFileSync(playbook, "utf8"),
+  )?.[1] ?? "exit 64"
 const verify = (
-  readings: Record<string, Reading>,
+  readings: Record<string, Reading | string>,
   expectedKeys: string[] = [operatorKey],
   crewTools?: {
     missing?: string[]
     present?: string[]
     vars?: Record<string, unknown>
   },
+  unrealMac?: string[],
 ) => {
   const directory = mkdtempSync(path.join(tmpdir(), "mac-mini-verify-"))
   try {
     const probes = Object.fromEntries(
-      Object.entries(readings).map(([name, { out, rc = 0 }]) => [
-        name,
-        `printf '%s' '${out.replace(/'/g, `'\\''`)}'; exit ${rc}`,
-      ]),
+      Object.entries(readings).map(([name, reading]) => {
+        if (typeof reading === "string") return [name, reading]
+        const { out, rc = 0 } = reading
+        return [name, `printf '%s' '${out.replace(/'/g, `'\\''`)}'; exit ${rc}`]
+      }),
     )
     // The crew tools' own checks run against stand-in programs, and only in the tests that read their rows.
     if (crewTools) {
@@ -68,6 +79,8 @@ const verify = (
       for (const file of crewTools.present ?? [])
         writeFileSync(path.join(directory, file), "")
     }
+    // The checks of what Unreal Engine needs run on a stand-in Mac in the state `unrealMac` names.
+    if (unrealMac) layOutUnrealMac(directory, unrealMac)
     // Folders too: Corepack leaves an empty one when it may not download.
     const homeEntries = () =>
       crewTools
@@ -92,6 +105,14 @@ const verify = (
               ...crewTools.vars,
             }
           : { crew_tools: [] }),
+        ...(unrealMac
+          ? {
+              ...unrealToolsVars(directory),
+              // The other rows name the real account's folder.
+              admin_home: undefined,
+              ansible_python_interpreter: path.join(directory, "python3"),
+            }
+          : { unreal_tools: {} }),
       }),
     )
     const run = spawnSync(
@@ -187,15 +208,29 @@ const expectedItems = [
   "Playwright 1.62.1's Chromium and WebKit draw a page, and its FFmpeg starts",
   "Docker Desktop opens when the admin signs in",
   "Docker Desktop's engine answers",
+  "the Epic Games Launcher is installed",
+  "Xcode 27.3 is installed and selected, with its license accepted and its first launch done",
+  "Xcode's Metal compiler builds a shader",
+]
+const everyUnrealTool = [
+  "xcode=27.3",
+  "license",
+  "first-launch",
+  "selected",
+  "metal",
+  "epic",
 ]
 
 // Intent: the captain's "Done when verify prints PASS for every item".
 const suite = needsAnsible(describe)
 suite("verify.yml", () => {
   it("prints PASS for every item on a healthy Mac and exits 0", () => {
-    const { status, lines, output } = verify(readings, undefined, {
-      missing: [],
-    })
+    const { status, lines, output } = verify(
+      readings,
+      undefined,
+      { missing: [] },
+      everyUnrealTool,
+    )
     expect({
       status,
       failing: failing(lines),
@@ -464,6 +499,65 @@ suite("verify.yml", () => {
     expect(run.wroteInheritedCache).toBe(false)
   })
 
+  // Intent (HOO-1600): verify names each thing Unreal Engine needs that the Mac lacks, "a verify row that compiles a
+  // tiny Metal file" among them. The compiler runs only from an Xcode that is selected.
+  const launcherRow = expectedItems.at(-3)
+  const xcodeRow = expectedItems.at(-2)
+  const metalRow = expectedItems.at(-1)
+  it.each([
+    ["the launcher", ["epic"], [launcherRow]],
+    ["the Metal toolchain", ["metal"], [metalRow]],
+    ["Xcode's first launch", ["first-launch"], [xcodeRow]],
+    ["Xcode's selection", ["selected"], [xcodeRow, metalRow]],
+  ])("fails the rows for %s when it is missing", (_, missing, rows) => {
+    const { status, lines } = verify(
+      readings,
+      undefined,
+      undefined,
+      everyUnrealTool.filter((word) => !missing.includes(word)),
+    )
+    expect(status).not.toBe(0)
+    expect(failing(lines)).toEqual(rows)
+  })
+
+  // Homebrew can list the launcher while its app folder is empty.
+  it("fails the launcher's row when its app has no program", () => {
+    const { lines } = verify(readings, undefined, undefined, [
+      ...everyUnrealTool.filter((word) => word !== "epic"),
+      "epic-empty",
+    ])
+    expect(failing(lines)).toEqual([launcherRow])
+  })
+
+  // A selected Xcode answers `xcode-select -p` and compiles, so the row for the command line tools must look at them.
+  it.each([
+    ["passes", [], []],
+    [
+      "fails",
+      ["no-command-line-tools"],
+      ["the Xcode command line tools are installed and compile"],
+    ],
+  ])(
+    "%s the command line tools by their own answer while Xcode is selected",
+    (_, words, rows) => {
+      const { lines } = verify(
+        { ...readings, clt: ownProbe("clt"), clt_works: ownProbe("clt_works") },
+        undefined,
+        undefined,
+        [...everyUnrealTool, ...words],
+      )
+      expect(failing(lines)).toEqual(rows)
+    },
+  )
+
+  it("fails Xcode's row when another version is installed", () => {
+    const { lines } = verify(readings, undefined, undefined, [
+      "xcode=26.1.1",
+      ...everyUnrealTool.slice(1),
+    ])
+    expect(failing(lines)).toEqual([xcodeRow])
+  })
+
   // Intent (HOO-1160): Docker Desktop opens at each sign-in, so a running engine must not hide an item that
   // launchd does not hold, a file that is gone, or an item that is, or can be, off for the next sign-in.
   it.each([
@@ -727,6 +821,7 @@ suite("verify.yml", () => {
       },
       undefined,
       { missing: [] },
+      everyUnrealTool,
     )
     expect(status).not.toBe(0)
     expect(output).toContain(

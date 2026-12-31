@@ -479,6 +479,7 @@ class Harness(unittest.TestCase):
         wanted = self.jobs[job].get("input")
         if wanted:
             extra += ["--input", {"pbs:deploy": "1", "truenas:b2-read": "rule", "k8s-main:iscsi-verify": "confirmed",
+                                  "mac-mini:deploy-unreal-tools": "/Users/operator/Xcode_27.3.xip",
                                   "windows-ci:deploy-reset": ROUTER_MAC,
                                   "windows-ci:filter-check": ROUTER_MAC}.get(job, "192.0.2.10,192.0.2.11")]
         if self.jobs[job].get("output"):
@@ -910,7 +911,8 @@ class Jobs(WindowsCiJobs, Harness):
     # HOO-1197: "the launcher writes a pinned known_hosts", and the Mac mini's targets have to accept that file.
     def test_requested_a_mac_mini_job_gets_that_machines_host_key_and_identity(self):
         parts = {"mac-mini:deploy-crew-tools": "--part=crew-tools",
-                 "mac-mini:deploy-crew-signing": "--part=crew-signing", "mac-mini:deploy-repository": "--part=repository",
+                 "mac-mini:deploy-crew-signing": "--part=crew-signing",
+                 "mac-mini:deploy-unreal-tools": "--part=unreal-tools", "mac-mini:deploy-repository": "--part=repository",
                  "mac-mini:verify-repository": "--part=verify-repository", "mac-mini:verify": None}
         crew = "op://home-ops/mac-mini-crew-signing/"
         windows = ["op://home-ops/windows-dev/ip", "op://home-ops/windows-dev/repository-path"]
@@ -939,6 +941,10 @@ class Jobs(WindowsCiJobs, Harness):
                     self.assertEqual(child["reads"][reference], held if part and part.endswith("repository") else None,
                                      reference)
                 self.assertIsNone(child["reads"][unlisted])
+                # HOO-1600: "take the .xip path as an input".
+                self.assertEqual([word for word in child["argv"] if word.startswith("--xcodeXip=")],
+                                 ["--xcodeXip=/Users/operator/Xcode_27.3.xip"] if job == "mac-mini:deploy-unreal-tools"
+                                 else [])
 
     # HOO-1197: "A job cannot use files another crew task handed over ... Pin each to a reviewed checksum and refuse
     # the job when one is absent or differs."

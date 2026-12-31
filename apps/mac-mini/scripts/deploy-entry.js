@@ -4,7 +4,13 @@ const { readFileSync } = require("node:fs")
 require("esbuild-register/dist/node").register()
 const { logger } = require("@ha/logger")
 
-const optionNames = ["host", "user", "sshPublicKeysFile", "devtools"]
+const optionNames = [
+  "host",
+  "user",
+  "sshPublicKeysFile",
+  "devtools",
+  "xcodeXip",
+]
 
 const parseOptions = (args) =>
   Object.fromEntries(

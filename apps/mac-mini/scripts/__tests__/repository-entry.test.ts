@@ -13,6 +13,7 @@ import { withHost } from "../host"
 
 jest.mock("../playbook", () => ({ runPlaybook: jest.fn() }))
 jest.mock("../host", () => ({
+  ...jest.requireActual("../host"),
   withHost: jest.fn(async (_api, _options, use) =>
     use({ ip: "192.0.2.10", hostVars: { admin_username: "admin" } }),
   ),

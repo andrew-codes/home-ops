@@ -21,6 +21,7 @@ Run as the admin account, over SSH, by `ansible-playbook` (`scripts/playbook.ts`
 | Tailscale                | Installs Homebrew's `tailscale` formula and runs its daemon as a root LaunchDaemon, so the Mac answers before anyone signs in. It joins the tailnet as `mac-mini`, untagged, with the key from 1Password (`tailscale/auth-key`) read only while the Mac is not on the tailnet. Its key expiry is turned off in the admin console after the join (a crew step in the task's browser; verify fails while it is on). A daily root job updates the formula and keeps the previous copy when the new one does not connect.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | Screen Sharing           | Limits Screen Sharing (VNC) to the admin account (SSH too: the account is the only member of both access groups), and stops with the clicks to make when Screen Sharing is off or macOS keeps the screen from it. A person switches it on in by-hand step 5. See below.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | Crew tools               | Installs and checks what crew tasks need and devtools does not set up: Corepack, Yarn, pnpm, goimports, and the Cypress and Playwright browsers. It starts Docker Desktop now and at every sign-in. See [Build tools for crew tasks](#build-tools-for-crew-tasks).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| Tools for Unreal Engine  | Installs and checks the Epic Games Launcher, Xcode from an `.xip` file that is already on the Mac, and Xcode's Metal toolchain. It runs last. See [Tools for Unreal Engine](#tools-for-unreal-engine).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
 
 Infinitary is installed by devtools' cask in `/Applications`. The deploy joins the Mac to the tailnet, not to a first mate. A first mate on another computer that adds this Mac keeps its own copy of the app in Infinitary's data folder, apart from the cask's, and the Mac's background agent starts that copy ([Crew commit signing](#crew-commit-signing)). Join the Mac from Infinitary's Settings once `verify` passes.
 
@@ -42,6 +43,7 @@ All three read the Mac's address, the admin account and the operator keys the wa
 | Admin account | `--user=<name>`                      | `mac-mini/username`                                                                   |
 | Operator keys | `--sshPublicKeysFile=<file of keys>` | `firstmate-vm/public`, the list firstmate uses                                        |
 | Mac-only key  | none: always added                   | [`authorized-keys/firstmate.pub`](authorized-keys/firstmate.pub), firstmate's own key |
+| Xcode archive | `--xcodeXip=<path on the Mac>`       | none: see [Tools for Unreal Engine](#tools-for-unreal-engine)                         |
 | Password      | environment `MAC_RUNNER_PASSWORD`    | none: only the app's Secrets hands it over                                            |
 
 Once [`set-up-firstmate-keys`](../../scripts/bin/home-ops-jobs.md#firstmates-own-keys) has saved `mac-mini-firstmate-ssh`, the list also ends with firstmate's own key for this Mac, limited to firstmate's address (`restrict,from="<firstmate-vm/ip>"`). A deploy stops when that item cannot be read, rather than removing the key. A deploy given `--sshPublicKeysFile` does not read the item: it keeps that line as the Mac already holds it, and adds none.
@@ -80,7 +82,7 @@ One Docker engine serves every task on the Mac. A task uses the running engine a
 
 These stay out of the deploy:
 
-- Xcode.
+- Another Xcode than the one [Unreal Engine](#tools-for-unreal-engine) needs. The deploy keeps one version.
 - What a project fetches for itself: its packages, a Yarn release it carries (`yarnPath`), another Cypress or Playwright version, and the FFmpeg encoder of `infinitary-apps`.
 - What devtools sets up: Node.js, Go, `golangci-lint`, Chrome and Docker Desktop's installation.
 - Playwright's Firefox. The build of Playwright 1.62.1 hangs at launch on macOS 27.3. The tests that use it run on hosted Linux.
@@ -93,6 +95,43 @@ It needs no admin password and restarts nothing. The connection rules of the 1Pa
 On firstmate the same part runs as the reviewed job `mac-mini:deploy-crew-tools`, and `mac-mini:verify` runs `verify`
 ([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)). A job logs in with firstmate's own key and checks the Mac's host key
 against the one in 1Password. It reads no SSH configuration of the account, and reads and writes no known hosts file of it.
+
+## Tools for Unreal Engine
+
+`tasks/parts/unreal-tools.yml` installs what a build with Unreal Engine 5.9 needs. `verify` runs the same checks and reports PASS or FAIL for each tool:
+
+| Tool                                     | How it gets there                                                            | What the check proves                                                                                            |
+| ---------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| Epic Games Launcher                      | Homebrew's `epic-games` cask. The launcher updates itself afterwards.        | An app that Epic signed is in `/Applications` or the admin's own `Applications` folder and holds its program.    |
+| Xcode, in the version of `xcode_version` | An `.xip` file from Apple that is already on the Mac                         | This version is in `/Applications` and selected. Its license is accepted and its first launch is done.           |
+| Metal toolchain                          | `xcodebuild -downloadComponent MetalToolchain`, which needs no Apple Account | The compiler builds a tiny shader. Xcode can call the toolchain installed while the compiler still does not run. |
+
+Epic's upgrade to its new launcher moves the launcher from `/Applications` to the admin's own `Applications` folder. The deploy leaves it there, and installs the cask only when neither folder has the launcher.
+
+Apple gives Xcode's `.xip` only to a signed-in Apple Account, so the deploy never downloads it. A person signs in to Apple in a browser, and that is all they do. The task that needs Xcode then downloads the file, copies it to the Mac and checks that both copies have the same SHA-256. It deploys with the file's path on the Mac (`--xcodeXip`). The path can hold letters, digits, dots, dashes, underscores and slashes. With approval, this command installs and checks only these tools:
+
+```sh
+yarn nx run mac-mini:deploy-part --part=unreal-tools --xcodeXip=<path on the Mac>
+```
+
+It needs no admin password and restarts nothing. The connection rules of the 1Password CLI part apply to it too.
+
+The deploy, the full one included, needs the `.xip` only when this version of Xcode is missing, such as after a wipe. It then does these steps in order:
+
+1. It stops unless Apple's standalone command line tools are there and their `python3` runs, because the Mac works with them while Xcode is replaced. The full deploy installs them.
+2. It stops unless `pkgutil` says that Apple itself signed the file. A developer's signature is not enough.
+3. It expands the file into a new folder in the admin's cache folder. It stops if the file holds another version. At the end it removes that folder.
+4. It moves the old Xcode aside and puts the new one in `/Applications`. If that fails, the old one goes back and is selected again.
+5. It accepts the license, does the first launch and then selects Xcode. In the other order, `git` and `python3` refuse to run for the whole Mac until the license is accepted.
+6. It removes the old Xcode.
+
+The deploy never changes or deletes the `.xip`. It refuses a file that lies in an app it is about to remove, also when the path leads there through a link, because everything in that app goes too. A second run changes nothing. If a run stops, the next one finishes what is left. The download of the Metal toolchain stops after 10 minutes (`metal_download_minutes`) and says so. Deploy again to try it once more.
+
+A deploy that was killed leaves its folder in the cache folder. The name starts with `mac-mini-xcode.`. No later deploy removes it. The folder can hold the `.xip` or another file you need, so move those out first. Then delete the folder when no deploy runs.
+
+To move to another Xcode, change `xcode_version` in `src/deployment/vars/main.yml` and deploy with the `.xip` of that version. The deploy replaces the old one. Unreal Engine 5.9.0 accepts Xcode 15.2.0 up to 27.9.0.
+
+On firstmate the same part runs as the reviewed job `mac-mini:deploy-unreal-tools`. Its `--input` is the path of the `.xip` on the Mac, which the job always asks for. The job reads the file only when that Xcode is missing. Its receipt says which Xcode was there before and after, what the job changed, and at which step it stopped ([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)).
 
 ## Restricted repository access
 

@@ -9,6 +9,7 @@ import { tailnetJoined, withHost } from "../host"
 
 jest.mock("../playbook", () => ({ runPlaybook: jest.fn() }))
 jest.mock("../host", () => ({
+  ...jest.requireActual("../host"),
   tailnetJoined: jest.fn().mockResolvedValue(true),
   devtoolsGate: () => ({}),
   withHost: jest.fn(),

@@ -29,7 +29,7 @@
   "macos_pending": {
     "out": "Software Update Tool\n\nFinding available software\nNo new software available.\n"
   },
-  "clt": { "out": "/Library/Developer/CommandLineTools\n" },
+  "clt": { "out": "" },
   "clt_works": { "out": "compiled\n" },
   "homebrew": { "out": "Homebrew 5.1.0\n" },
   "op_version": { "out": "2.44.0\n" },
