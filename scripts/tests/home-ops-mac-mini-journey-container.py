@@ -519,6 +519,19 @@ class Journey(unittest.TestCase):
         fingerprint = run("ssh-keygen", "-lf", "-", input=self.job_public).split()[1]
         self.assertEqual(self.accepted(), {fingerprint})
 
+        # Where Epic's upgrade to its new launcher left it on the real Mac.
+        own = MAC / "home/Applications"
+        own.mkdir()
+        self.addCleanup(shutil.rmtree, own)
+        (MAC / "Applications/Epic Games Launcher.app").rename(own / "Epic Games Launcher.app")
+        code, receipt = self.run_job("mac-mini:deploy-unreal-tools", "--input", ARCHIVE, host_key=self.host_public)
+        self.assertEqual((code, receipt["STAGE"], self.notes()),
+                         (0, "OK", ["Before - " + now, "After - " + now, "Changed - nothing"]))
+        self.assertEqual(CALLS.read_text(), "")
+        output = harness.FIXTURE / "out/output"
+        self.run_job("mac-mini:verify", "--output", str(output), host_key=self.host_public)
+        self.assertIn("PASS - the Epic Games Launcher is installed", output.read_text())
+
     # "Without ... weakening an SSH check".
     def test_requested_a_mac_with_another_host_key_is_never_logged_in_to(self):
         for job, extra in (("mac-mini:deploy-crew-tools", []), ("mac-mini:deploy-crew-signing", []),

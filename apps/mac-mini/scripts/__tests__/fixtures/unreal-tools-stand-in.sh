@@ -10,7 +10,9 @@
 #
 #   setup <root> [xcode=<version>] [license] [first-launch] [selected] [metal] [epic]   a Mac in that state, with
 #     [replaced=<version>] an Xcode that a deploy moved aside, [epic-gone] or [epic-empty] a launcher that Homebrew
-#     lists while its app is gone or has no program, and [no-command-line-tools] or, with a clang that runs and a
+#     lists while its app is gone or has no program, [epic-moved] or [epic-foreign] an app of that name in the account's
+#     own Applications folder that Epic or another developer signed, [epic-trashed] one in the account's Trash,
+#     [finder-info] metadata of Finder on the moved app, and [no-command-line-tools] or, with a clang that runs and a
 #     python3 that does not, [broken-python]
 #   archive <file> <apple|developer|unsigned> <app> <version>                           an .xip archive
 set -u
@@ -27,10 +29,11 @@ make_app() { # <app folder> <version>
   ln -s "$self" "$1/Contents/Developer/usr/bin/xcodebuild"
   make_plist "$1" CFBundleShortVersionString "$2"
 }
-make_launcher() { # <app folder>
-  mkdir -p "$1/Contents/MacOS"
+make_launcher() { # <app folder> [signer's team]
+  mkdir -p "$1/Contents/MacOS" "$1/Contents/_CodeSignature"
   make_plist "$1" CFBundleExecutable EpicGamesLauncher
   ln -s "$self" "$1/Contents/MacOS/EpicGamesLauncher"
+  echo "${2:-96DBZ92D3Y}" > "$1/Contents/_CodeSignature/CodeResources"
 }
 make_command_line_tools() { # <root of the Mac>
   mkdir -p "$1/CommandLineTools/usr/bin"
@@ -48,7 +51,7 @@ if [ "$name $1" = "unreal-tools-stand-in.sh setup" ]; then
   ln -s "$root/Applications" "$root/state/applications"
   echo "$root/CommandLineTools" > "$root/state/selected"
   touch "$root/state/calls"
-  for program in brew mv pkgutil plutil softwareupdate sudo xcode-select xcrun xip; do
+  for program in brew codesign mv pkgutil plutil softwareupdate sudo xcode-select xcrun xip; do
     [ -e "$root/bin/$program" ] || ln -s "$self" "$root/bin/$program"
   done
   # macOS's own python3 comes from the selected tools, and Ansible runs every task with it.
@@ -68,6 +71,10 @@ PYTHON
       epic) make_launcher "$root/Applications/Epic Games Launcher.app"; touch "$root/state/cask" ;;
       epic-gone) touch "$root/state/cask" ;;
       epic-empty) mkdir "$root/Applications/Epic Games Launcher.app"; touch "$root/state/cask" ;;
+      epic-moved) make_launcher "$root/home/Applications/Epic Games Launcher.app"; touch "$root/state/cask" ;;
+      epic-foreign) make_launcher "$root/home/Applications/Epic Games Launcher.app" OTHERTEAM1 ;;
+      epic-trashed) make_launcher "$root/home/.Trash/Epic Games Launcher.app"; touch "$root/state/cask" ;;
+      finder-info) touch "$root/home/Applications/Epic Games Launcher.app/finder-info" ;;
       no-command-line-tools) rm -r "$root/CommandLineTools" ;;
       # Apple's python3 is a link to a framework beside it.
       broken-python) ln -sf ../../Library/gone "$root/CommandLineTools/usr/bin/python3" ;;
@@ -114,6 +121,15 @@ case "$name $*" in
     make_launcher "$S/applications/Epic Games Launcher.app"
     touch "$S/cask" ;;
   "mv "*) exec /bin/mv "$@" ;;
+  # The answers of the real codesign for the launchers on the Mac: 1 for the strict check of an app with metadata of
+  # Finder, and 3 for a good signature of another team than the requirement names.
+  "codesign --verify --strict -R ="* | "codesign --verify --ignore-resources -R ="*)
+    if [ "$2" = --strict ] && [ -e "$5/finder-info" ]; then
+      echo "$5: resource fork, Finder information, or similar detritus not allowed" >&2
+      exit 1
+    fi
+    team="$(cat "$5/Contents/_CodeSignature/CodeResources")" || exit 1
+    [ "$4" = "=anchor apple generic and certificate leaf[subject.OU] = \"$team\"" ] || exit 3 ;;
   "softwareupdate -l")
     [ ! -e "$S/../tmp/command-line-tools-marker" ] || printf '* Label: Command Line Tools for Xcode 27.3-27.3\n' ;;
   "softwareupdate -i Command Line Tools"*)

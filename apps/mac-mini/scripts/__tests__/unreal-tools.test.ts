@@ -168,6 +168,45 @@ suite("the unreal-tools part", () => {
     })
   })
 
+  // Epic's upgrade installed its new launcher in the account's Applications folder, and the app that the deploy had
+  // installed ended in the Trash. A deploy that put the old one back would never come to "a second run changes nothing".
+  it("keeps the launcher that Epic's upgrade put in the account's folder, and counts no app in the Trash or of another developer", () => {
+    const done = [...finished, "metal"]
+    const cases: [string[], boolean][] = [
+      [["epic-moved", "epic-trashed"], false],
+      [["epic-moved", "finder-info"], false],
+      [["epic-trashed"], true],
+      [["epic-foreign"], true],
+    ]
+    const macs = Object.fromEntries(
+      cases.map(([launchers], index) => [
+        `mac${index}`,
+        add(`mac${index}`, [...done, ...launchers]),
+      ]),
+    )
+    const results = deployUnrealTools(folder, macs)
+    cases.forEach(([launchers, installs], index) => {
+      const mac = macs[`mac${index}`]
+      expect({ launchers, ...results[`mac${index}`] }).toEqual({
+        launchers,
+        failed: false,
+        changed: installs ? 1 : 0,
+        message: "",
+        calls: installs ? [everyCall[0]] : [],
+      })
+      expect({ launchers, epic: stateOf(mac).epic }).toEqual({
+        launchers,
+        epic: installs,
+      })
+      expect({
+        launchers,
+        trashed: existsSync(
+          path.join(mac.root, "home/.Trash/Epic Games Launcher.app"),
+        ),
+      }).toEqual({ launchers, trashed: launchers.includes("epic-trashed") })
+    })
+  })
+
   // Each step fails once, or the download hangs, and the deploy after it finishes the setup.
   const steps: [string, string, boolean][] = [
     ["Install the Epic Games Launcher", "brew reinstall", false],

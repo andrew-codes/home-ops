@@ -102,9 +102,11 @@ against the one in 1Password. It reads no SSH configuration of the account, and 
 
 | Tool                                     | How it gets there                                                            | What the check proves                                                                                            |
 | ---------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Epic Games Launcher                      | Homebrew's `epic-games` cask. The launcher updates itself afterwards.        | The app is in `/Applications` and holds its program.                                                             |
+| Epic Games Launcher                      | Homebrew's `epic-games` cask. The launcher updates itself afterwards.        | An app that Epic signed is in `/Applications` or the admin's own `Applications` folder and holds its program.    |
 | Xcode, in the version of `xcode_version` | An `.xip` file from Apple that is already on the Mac                         | This version is in `/Applications` and selected. Its license is accepted and its first launch is done.           |
 | Metal toolchain                          | `xcodebuild -downloadComponent MetalToolchain`, which needs no Apple Account | The compiler builds a tiny shader. Xcode can call the toolchain installed while the compiler still does not run. |
+
+Epic's upgrade to its new launcher moves the launcher from `/Applications` to the admin's own `Applications` folder. The deploy leaves it there, and installs the cask only when neither folder has the launcher.
 
 Apple gives Xcode's `.xip` only to a signed-in Apple Account, so the deploy never downloads it. A person signs in to Apple in a browser, and that is all they do. The task that needs Xcode then downloads the file, copies it to the Mac and checks that both copies have the same SHA-256. It deploys with the file's path on the Mac (`--xcodeXip`). The path can hold letters, digits, dots, dashes, underscores and slashes. With approval, this command installs and checks only these tools:
 

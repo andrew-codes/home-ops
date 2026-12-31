@@ -187,6 +187,13 @@ command_line_tools_check: >-
 # What Unreal Engine needs to build here (tasks/parts/unreal-tools.yml). `check` exits 0 only when the tool works, and
 # downloads nothing. deploy and verify run it as the admin.
 epic_launcher_app: /Applications/Epic Games Launcher.app
+# Homebrew installs the launcher in the first folder. Epic's upgrade to its new launcher installs that one in the
+# second and ends the first, so an app in either counts, whatever its version.
+epic_launcher_apps:
+  - "{{ epic_launcher_app }}"
+  - "{{ admin_home }}/Applications/{{ epic_launcher_app | basename }}"
+# Epic's team at Apple. The new launcher has another identifier than the old one, and the same team.
+epic_signature: '=anchor apple generic and certificate leaf[subject.OU] = "96DBZ92D3Y"'
 # The one place that names the Xcode version. A deploy replaces an installed Xcode of another version.
 xcode_version: "27.3"
 xcode_app: /Applications/Xcode.app
@@ -211,13 +218,16 @@ unreal_tools_note: >-
   printf '%s\n' {{ notes | map('replace', "'", '') | map('regex_replace', '[^A-Za-z0-9 _(),-]', '-')
   | map('quote') | join(' ') }} >> "${HOME_OPS_NOTES:-/dev/null}"
 unreal_tools:
-  # The app's own program, because the folder alone starts nothing.
+  # The app's own program, because the folder alone starts nothing. Only the program's signature is read: Finder adds
+  # metadata to an app that works, and codesign's strict check of the whole app then refuses it.
   epic:
     name: the Epic Games Launcher is installed
     check: >-
-      app={{ epic_launcher_app | quote }};
+      for app in {{ epic_launcher_apps | map('quote') | join(' ') }}; do
       program="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")" &&
-      test -f "$program" && test -x "$program"
+      test -f "$program" && test -x "$program" &&
+      codesign --verify --ignore-resources -R {{ epic_signature | quote }} "$app" && exit 0;
+      done; exit 1
   # xcrun clang refuses to run until the license is accepted.
   xcode:
     name: Xcode {{ xcode_version }} is installed and selected, with its license accepted and its first launch done
