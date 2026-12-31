@@ -1230,25 +1230,26 @@ You need a small Phillips screwdriver, and an M.2 screw in case the board has no
    Connect a screen and a keyboard to it.
    - It shows a login prompt: sign in there, run `poweroff` and wait until the computer is off. Proxmox stops the guests
      first.
-   - It stopped before a login prompt, so no guest runs: hold the power button until the computer is off.
+   - It stays in the BIOS or in the boot menu: Proxmox did not start, so no guest runs. Hold the power button until the
+     computer is off.
+   - It shows anything else, or nothing: a guest can run. Press the power button once, let go and wait 10 minutes. If the
+     computer is still on then, leave it on and tell a crew what the screen shows.
 
-   Then switch off the power supply, take the new drive out and start the computer again. Nothing on the node needs that drive
-   yet.
+   Once it is off, switch off the power supply, take the new drive out and start the computer again. Nothing on the node
+   needs that drive yet.
 
 When `M2_2` cannot take the drive, the second choice is a card that holds one M.2 drive, in the slot `PCIE1`.
 
 ### Check it, test it, give it its storage
 
-A crew runs steps 1 to 3 as jobs on firstmate, approved from a phone. Only step 4 is Andrew's.
+A crew runs steps 1 and 2 as jobs on firstmate, approved from a phone. Only step 3 is Andrew's.
 
 1. The [jobs](../../scripts/bin/home-ops-jobs.md#the-k8s-main-moves-reads) `pve-node-2:drive` and `pve-node-2:board`: the
    node is back, the new drive is healthy and no storage is on it, and it has four lanes at PCIe 3.0.
-2. `k8s-ci` runs again, and the job [`windows-ci:probe`](../../scripts/bin/home-ops-jobs.md#windows-ci) passes. Until then,
-   send no job to `windows-ci`.
-3. The job [`pve-node-2:disk-sync`](../../scripts/bin/home-ops-jobs.md#the-disk-sync-test-of-pve-node-2): the drive is blank
-   and fast enough. It takes up to half an hour, most of it to read the whole drive. Without `STAGE=OK`, stop here. The
-   drive can stay where it is.
-4. Andrew gives the drive its storage with one command on the MacBook Pro. The storage is an entry that both nodes read, so
+2. The job [`pve-node-2:disk-sync`](../../scripts/bin/home-ops-jobs.md#the-disk-sync-test-of-pve-node-2), at a time when no
+   CI job runs on the node: the drive is blank and fast enough. It takes up to half an hour, most of it to read the whole
+   drive. Without `STAGE=OK`, stop here. The drive can stay where it is.
+3. Andrew gives the drive its storage with one command on the MacBook Pro. The storage is an entry that both nodes read, so
    no job does it:
 
 ```bash
@@ -1256,14 +1257,23 @@ PVE_NODE=pve-node-2 PVE_VM_DRIVE=apply OP_VAULT=home-ops yarn nx run pve:add-vm-
 ```
 
 The command reads the whole drive again, so keep the MacBook Pro awake for 10 to 20 minutes. It refuses unless this is the
-drive that the test in step 3 measured to its end, and nothing else was written on it. Then it makes an LVM thin pool over the
+drive that the test in step 2 measured to its end, and nothing else was written on it. Then it makes an LVM thin pool over the
 whole drive and the storage `nvme-vm` for this node alone. It ends with `PASS` once the storage is an active pool on that
 drive and on no other. Run again, it only checks that. No VM moves and nothing restarts.
+
+- If the connection breaks while it reads, it made nothing. The read on the node ends by itself within 25 minutes. Run the
+  command again after that.
+- If it fails, its message says whether it asked Proxmox to make the storage. When it did, a part of it can be there, and
+  another run does not finish it. Let a crew look with `pve-node-2:drive` first.
 
 Without `PVE_VM_DRIVE=apply` the command only says what it would make. You do not need that run first.
 
 To undo it while no disk is on `nvme-vm`: in Proxmox, open the node, then Disks, LVM-Thin, choose `nvme-vm`, then More,
 Destroy, with both boxes ticked. That erases the drive.
+
+The Windows CI machine does not wait for the drive, and the drive does not wait for it. After the node was off, send no job to
+`windows-ci` until the job [`windows-ci:probe`](../../scripts/bin/home-ops-jobs.md#windows-ci) passes. `k8s-ci` starts again
+by itself.
 
 ## Updating the BIOS
 
