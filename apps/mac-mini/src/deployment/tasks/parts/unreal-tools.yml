@@ -52,7 +52,7 @@
             that: xcode_fallback.rc == 0
             fail_msg: >-
               The Mac works with the command line tools in {{ command_line_tools }} while Xcode is put in place, and they
-              are not there. The full deploy installs them (yarn nx run mac-mini:deploy).
+              are missing or their python3 does not run. The full deploy installs them (yarn nx run mac-mini:deploy).
             quiet: true
 
         - name: Look for the Xcode archive
@@ -69,6 +69,14 @@
             fail_msg: >-
               Xcode {{ xcode_version }} is not installed{{ ', and ' ~ xcode_xip ~ ' is not on the Mac' if xcode_xip is
               defined }}. Copy its .xip to the Mac, then deploy with --xcodeXip=<the file's path there>.
+            quiet: true
+
+        # The deploy removes the Xcode it replaces, with everything in it.
+        - name: Require the Xcode archive outside the Xcode it replaces
+          ansible.builtin.assert:
+            that: >-
+              not (xcode_xip | normpath | lower).startswith((xcode_app | lower ~ '/', xcode_replaced | lower ~ '/'))
+            fail_msg: "{{ xcode_xip }} lies in the Xcode that this deploy replaces. Move it to another folder first."
             quiet: true
 
         - name: Read who signed the Xcode archive
@@ -91,19 +99,19 @@
               {{ xcode_signature.stdout }} {{ xcode_signature.stderr }}
             quiet: true
 
-        # A deploy that was killed leaves its folder. Only the app it was expanding is removed from there, because the
-        # archive may be kept in any folder.
+        # A folder that a killed deploy left stays: another deploy may be using it, and the archive may be kept in it.
         - name: Make a folder to expand Xcode in
-          ansible.builtin.shell: >-
-            cd {{ xcode_expand_in | quote }} && rm -rf mac-mini-xcode.*/Xcode*.app &&
-            { rmdir mac-mini-xcode.* 2>/dev/null; mktemp -d "$PWD/mac-mini-xcode.XXXXXX"; }
+          ansible.builtin.tempfile:
+            state: directory
+            path: "{{ xcode_expand_in }}"
+            prefix: mac-mini-xcode.
           become: false
           register: xcode_folder
 
         - name: Expand the Xcode archive
           ansible.builtin.command:
             argv: [xip, --expand, "{{ xcode_xip }}"]
-            chdir: "{{ xcode_folder.stdout }}"
+            chdir: "{{ xcode_folder.path }}"
           become: false
 
         - name: Read the version in the Xcode archive
@@ -115,7 +123,7 @@
               - raw
               - -o
               - "-"
-              - "{{ xcode_folder.stdout }}/Xcode.app/Contents/Info.plist"
+              - "{{ xcode_folder.path }}/Xcode.app/Contents/Info.plist"
           become: false
           register: xcode_expanded
           changed_when: false
@@ -140,7 +148,7 @@
             selected="$(xcode-select -p)"
             xcode-select --switch {{ command_line_tools }} || exit 1
             if [ ! -e "$app" ] || { rm -rf "$replaced" && mv "$app" "$replaced"; }; then
-              mv {{ xcode_folder.stdout | quote }}/Xcode.app "$app" && exit 0
+              mv {{ xcode_folder.path | quote }}/Xcode.app "$app" && exit 0
               rm -rf "$app"
               [ ! -e "$replaced" ] || mv "$replaced" "$app"
             fi
@@ -151,10 +159,10 @@
       always:
         - name: Remove what was expanded
           ansible.builtin.file:
-            path: "{{ xcode_folder.stdout }}"
+            path: "{{ xcode_folder.path }}"
             state: absent
           become: false
-          when: xcode_folder.stdout | default('') != ''
+          when: xcode_folder.path is defined
 
     - name: Look for a finished setup of Xcode
       ansible.builtin.shell: "{{ unreal_tools.xcode.check }}"
@@ -190,6 +198,7 @@
         path: "{{ xcode_replaced }}"
         state: absent
       become: true
+      register: xcode_removal
 
     - name: Look for a Metal compiler that works
       ansible.builtin.shell: "{{ unreal_tools.metal.check }}"
@@ -262,13 +271,15 @@
       ansible.builtin.debug:
         msg: "{{ notes | join('. ') }}{{ lookup('ansible.builtin.pipe', unreal_tools_note) }}"
       vars:
+        # With every step in it the note has 96 characters, and the receipt leaves out one of more than 100.
         steps:
           Epic Games Launcher: "{{ epic_install | default({}) }}"
           Xcode: "{{ xcode_install | default({}) }}"
           license: "{{ xcode_license | default({}) }}"
           first launch: "{{ xcode_first_launch | default({}) }}"
           selection: "{{ xcode_select | default({}) }}"
-          Metal toolchain: "{{ metal_download | default({}) }}"
+          old Xcode removed: "{{ xcode_removal | default({}) }}"
+          Metal: "{{ metal_download | default({}) }}"
         done: "{{ steps | dict2items | selectattr('value', 'changed') | rejectattr('value', 'failed') | map(attribute='key') }}"
         # A Mac whose selected Xcode has no accepted license runs no task, so its reading has no output.
         notes:

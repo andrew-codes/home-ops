@@ -96,6 +96,7 @@ suite("the Mac mini deploy-part target", () => {
       "Require the command line tools",
       "Look for the Xcode archive",
       "Require the Xcode archive on the Mac",
+      "Require the Xcode archive outside the Xcode it replaces",
       "Read who signed the Xcode archive",
       "Require Apple's own signature on the Xcode archive",
       "Make a folder to expand Xcode in",

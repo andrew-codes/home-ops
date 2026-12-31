@@ -172,7 +172,12 @@ docker_desktop_check: >-
 
 # Apple's standalone tools. xcode-select -p does not find them: once Xcode is selected, it answers with Xcode's folder.
 command_line_tools: /Library/Developer/CommandLineTools
-command_line_tools_present: test -x {{ command_line_tools }}/usr/bin/clang
+# Their python3 has to run too: Ansible's own comes from these tools while Xcode is replaced.
+command_line_tools_present: >-
+  test -x {{ command_line_tools }}/usr/bin/clang &&
+  DEVELOPER_DIR={{ command_line_tools }} {{ ansible_python_interpreter }} -c pass
+# While this file is there, softwareupdate lists the tools.
+command_line_tools_marker: /tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
 # Builds and runs a C program that includes a header of the SDK, in a folder it removes again.
 command_line_tools_check: >-
   d="$(mktemp -d)" || exit 1;

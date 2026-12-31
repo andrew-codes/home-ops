@@ -116,14 +116,16 @@ It needs no admin password and restarts nothing. The connection rules of the 1Pa
 
 The deploy, the full one included, needs the `.xip` only when this version of Xcode is missing, such as after a wipe. It then does these steps in order:
 
-1. It stops unless Apple's standalone command line tools are there, because the Mac works with them while Xcode is replaced. The full deploy installs them.
+1. It stops unless Apple's standalone command line tools are there and their `python3` runs, because the Mac works with them while Xcode is replaced. The full deploy installs them.
 2. It stops unless `pkgutil` says that Apple itself signed the file. A developer's signature is not enough.
-3. It expands the file into a new folder in the admin's cache folder. It stops if the file holds another version.
+3. It expands the file into a new folder in the admin's cache folder. It stops if the file holds another version. At the end it removes that folder.
 4. It moves the old Xcode aside and puts the new one in `/Applications`. If that fails, the old one goes back and is selected again.
 5. It accepts the license, does the first launch and then selects Xcode. In the other order, `git` and `python3` refuse to run for the whole Mac until the license is accepted.
 6. It removes the old Xcode.
 
-The deploy never changes or deletes the `.xip`. A second run changes nothing. If a run stops, the next one finishes what is left. The download of the Metal toolchain stops after 10 minutes (`metal_download_minutes`) and says so. Deploy again to try it once more.
+The deploy never changes or deletes the `.xip`. It refuses a file that lies in the Xcode it replaces, because step 6 removes everything in there. A second run changes nothing. If a run stops, the next one finishes what is left. The download of the Metal toolchain stops after 10 minutes (`metal_download_minutes`) and says so. Deploy again to try it once more.
+
+A deploy that was killed leaves its folder in the cache folder. The name starts with `mac-mini-xcode.`. No later deploy removes it, so delete it when no deploy runs.
 
 To move to another Xcode, change `xcode_version` in `src/deployment/vars/main.yml` and deploy with the `.xip` of that version. The deploy replaces the old one. Unreal Engine 5.9.0 accepts Xcode 15.2.0 up to 27.9.0.
 

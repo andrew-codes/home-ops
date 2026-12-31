@@ -33,6 +33,7 @@ export const unrealToolsVars = (root: string) => ({
   epic_launcher_app: `${root}/Applications/Epic Games Launcher.app`,
   xcode_app: `${root}/Applications/Xcode.app`,
   command_line_tools: `${root}/CommandLineTools`,
+  command_line_tools_marker: `${root}/tmp/command-line-tools-marker`,
   devtools_homebrew: `${root}/bin/brew`,
 })
 

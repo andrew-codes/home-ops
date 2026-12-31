@@ -10,7 +10,8 @@
 #
 #   setup <root> [xcode=<version>] [license] [first-launch] [selected] [metal] [epic]   a Mac in that state, with
 #     [replaced=<version>] an Xcode that a deploy moved aside, [epic-gone] or [epic-empty] a launcher that Homebrew
-#     lists while its app is gone or has no program, and [no-command-line-tools]
+#     lists while its app is gone or has no program, and [no-command-line-tools] or, with a clang that runs and a
+#     python3 that does not, [broken-python]
 #   archive <file> <apple|developer|unsigned> <app> <version>                           an .xip archive
 set -u
 S="${UNREAL_TOOLS_STAND_IN:-}"
@@ -31,15 +32,19 @@ make_launcher() { # <app folder>
   make_plist "$1" CFBundleExecutable EpicGamesLauncher
   ln -s "$self" "$1/Contents/MacOS/EpicGamesLauncher"
 }
+make_command_line_tools() { # <root of the Mac>
+  mkdir -p "$1/CommandLineTools/usr/bin"
+  ln -sf "$self" "$1/CommandLineTools/usr/bin/clang"
+  ln -sf "$self" "$1/CommandLineTools/usr/bin/python3"
+}
 value_of() { sed -n "/<key>$2<\/key>/{n;s/^<string>\(.*\)<\/string>\$/\1/p;}" "$1/Contents/Info.plist"; }
 version_of() { value_of "$1" CFBundleShortVersionString; }
 
 if [ "$name $1" = "unreal-tools-stand-in.sh setup" ]; then
   root="$2"
   shift 2
-  mkdir -p "$root/state" "$root/bin" "$root/home/Library/Caches" "$root/tmp" "$root/Applications" \
-    "$root/CommandLineTools/usr/bin"
-  ln -s "$self" "$root/CommandLineTools/usr/bin/clang"
+  mkdir -p "$root/state" "$root/bin" "$root/home/Library/Caches" "$root/tmp" "$root/Applications"
+  make_command_line_tools "$root"
   ln -s "$root/Applications" "$root/state/applications"
   echo "$root/CommandLineTools" > "$root/state/selected"
   touch "$root/state/calls"
@@ -64,6 +69,8 @@ PYTHON
       epic-gone) touch "$root/state/cask" ;;
       epic-empty) mkdir "$root/Applications/Epic Games Launcher.app"; touch "$root/state/cask" ;;
       no-command-line-tools) rm -r "$root/CommandLineTools" ;;
+      # Apple's python3 is a link to a framework beside it.
+      broken-python) ln -sf ../../Library/gone "$root/CommandLineTools/usr/bin/python3" ;;
       *) exit 64 ;;
     esac
   done
@@ -107,12 +114,12 @@ case "$name $*" in
     make_launcher "$S/applications/Epic Games Launcher.app"
     touch "$S/cask" ;;
   "mv "*) exec /bin/mv "$@" ;;
-  "softwareupdate -l") printf '* Label: Command Line Tools for Xcode 27.3-27.3\n' ;;
+  "softwareupdate -l")
+    [ ! -e "$S/../tmp/command-line-tools-marker" ] || printf '* Label: Command Line Tools for Xcode 27.3-27.3\n' ;;
   "softwareupdate -i Command Line Tools"*)
     need root
     record -i "$2"
-    mkdir -p "$S/../CommandLineTools/usr/bin"
-    ln -s "$self" "$S/../CommandLineTools/usr/bin/clang" ;;
+    make_command_line_tools "$S/.." ;;
   # The status lines macOS prints. A developer's package also exits 0.
   "pkgutil --check-signature "*)
     read -r signer _ < "$2" || exit 1
@@ -144,6 +151,7 @@ case "$name $*" in
     if [ "$app" = "$selected" ]; then
       [ -d "$selected" ] || { echo "xcrun: error: invalid active developer path ($selected)" >&2; exit 1; }
       [ "$1" != --sdk ] || { echo 'xcrun: error: unable to find utility "metal", not a developer tool or in PATH' >&2; exit 72; }
+      [ -x "$selected/usr/bin/$1" ] || { echo "xcrun: error: unable to find utility \"$1\", not a developer tool or in PATH" >&2; exit 72; }
       build "$@"
       exit 0
     fi

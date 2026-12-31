@@ -505,7 +505,7 @@ class Journey(unittest.TestCase):
         ])
         now = "Xcode %s (folder %d), selected Xcode-app" % (XCODE.replace(".", "-"), (MAC / "Applications/Xcode.app").stat().st_ino)
         self.assertEqual(receipt["NOTE"], ["Before - " + none, "After - " + now,
-                                           "Changed - Xcode, license, first launch, selection, Metal toolchain"])
+                                           "Changed - Xcode, license, first launch, selection, Metal"])
 
         archive.unlink()
         code, receipt = self.run_job("mac-mini:deploy-unreal-tools", "--input", ARCHIVE, host_key=self.host_public)
