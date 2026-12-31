@@ -200,6 +200,8 @@ def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host
         pod = runner.run(KUBECTL, str(CI_CONFIG), ROOT, HERE / 'pod_agent.py', payload, probe, evidence)
     except runner.NotPassed as error:
         # The controls and the host check only read, so one run shows their verdicts too. The run still fails.
+        # Said at once: a later step that fails would otherwise take this reason's place.
+        print('The runner pod check did not pass: %s.' % error, flush=True)
         pod, pod_failure = None, error
     step('running the control check before the host check')
     before = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-before', 'inventory': b64(payload)}, agentsock, control_identity, control_hosts)
@@ -209,7 +211,8 @@ def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host
     step('running the control check after the host check')
     after = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-after', 'inventory': b64(payload), 'before': b64(before), 'host': b64(host)}, agentsock, control_identity, control_hosts)
     if pod_failure:
-        print('The CI host check and both controls passed.', flush=True)
+        # Only probe.py's verify binds these to one run and one 15 minutes, and it needs a pod that passed.
+        print('The CI host check and both controls returned observations; they were not verified as a set.', flush=True)
         step('running the runner pod check')
         raise pod_failure
     step('verifying the observations')

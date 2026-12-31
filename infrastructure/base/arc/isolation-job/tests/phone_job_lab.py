@@ -290,7 +290,8 @@ class Checks(unittest.TestCase):
                     self.assertNotIn('confirmed removed', p.stdout.decode())
                 if mode in checked_anyway:
                     self.assertIn('ssh-control-after', (self.path / 'log').read_text().splitlines())
-                    self.assertIn('The CI host check and both controls passed.', p.stdout.decode())
+                    self.assertIn('The CI host check and both controls returned observations; they were not verified as a set.', p.stdout.decode())
+                    self.assertNotIn('controls passed', p.stdout.decode())
                     self.assertIn('Runner probe pod confirmed removed.', p.stdout.decode())
                 if mode == 'pod-answered':
                     self.assertIn('Target 1: open from a runner pod', p.stdout.decode())
@@ -306,6 +307,34 @@ class Checks(unittest.TestCase):
                 self.assertFalse((self.path / 'evidence/isolation-result.txt').exists())
                 if mode in next_step:
                     self.assertNotIn(next_step[mode], (self.path / 'log').read_text().splitlines())
+    # Intent (bug fix): a failed pod check stays failed and keeps its reason whatever the later checks do, and
+    # nothing calls the host check passed without the verifier. Every pod reason against every later outcome.
+    def test_a_later_failure_keeps_the_pod_reason(self):
+        sys.path.insert(0, str(ROOT / 'infrastructure/base/arc/isolation-job'))
+        import job
+        reasons = ('No complete answer came from kubectl attach', 'The probe in the pod hit an error',
+                   'The probe in the pod timed out', 'A listed target answered the runner pod',
+                   'A listed target was not shown refused to the runner pod', 'github.com was not reached from the runner pod')
+        later = (None, 'control-before', 'host', 'control-after')
+        cfg = json.loads(self.input)
+        files = [str(self.path / 'ssh inputs' / name) for name in ('control.pub', 'control-hosts', 'host.pub', 'host-hosts')]
+        for reason, broken in itertools.product(reasons, later):
+            with self.subTest(reason=reason, broken=broken):
+                def ssh(agent, address, payload, *rest):
+                    if payload.get('phase', 'host') == broken:
+                        raise job.Stop('An SSH observation is unproven')
+                    return b'{}'
+                out = io.StringIO()
+                with patch.dict(os.environ, SSH_AUTH_SOCK=str(self.path / 'agent'), OP_SERVICE_ACCOUNT_TOKEN=''), \
+                        patch.object(job, 'check_router'), patch.object(job, 'target_list', return_value={'targets': []}), \
+                        patch.object(job, 'ci_address', return_value='192.0.2.1'), patch.object(job, 'ssh', ssh), \
+                        patch.object(job.runner, 'run', side_effect=job.runner.NotPassed(reason)), patch('sys.stdout', out):
+                    with self.assertRaises((job.Stop, job.runner.NotPassed)):
+                        job.run(cfg, str(self.path / 'pin'), str(self.path / 'evidence'), str(self.path / 'agent'), *files)
+                self.assertIn('The runner pod check did not pass: %s.' % reason, out.getvalue())
+                self.assertNotIn('passed', out.getvalue())
+                self.assertEqual('returned observations' in out.getvalue(), broken is None)
+
     # A refused input is reported as the job's input, not as the step before it.
     def test_a_refused_input_is_not_blamed_on_the_kubeconfig(self):
         code = 'import sys; sys.path.insert(0, sys.argv[1]); import job; job.step("reading the CI kubeconfig"); ' \
