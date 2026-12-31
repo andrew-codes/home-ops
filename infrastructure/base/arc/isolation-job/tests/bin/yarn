@@ -12,7 +12,7 @@ if failure == 'router-unproven':
 if failure == 'router-incomplete':
     print(json.dumps({'unproven': 'The router verification step did not complete'}))
     sys.exit(0)
-# The reader may name only the rules rules.json holds; anything else it sent is not repeated.
+# The reader may name only the rules rule-names.json holds; anything else it sent is not repeated.
 if failure == 'router-rules':
     print(json.dumps({'unproven': 'Router verification did not pass', 'failed': ['CI zone', 'standin-private-name'], 'unchecked': ['node switch port', 'node switch port']}))
     raise SystemExit(0)

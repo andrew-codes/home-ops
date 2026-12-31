@@ -15,7 +15,7 @@ import { NODE, fakeController, fakeReach } from "../test-support/controller"
 import { SWITCH } from "../../storage/test-support/fixtures"
 import { parseCiSources } from "../config"
 import { run } from "../run"
-import ruleNames from "../rules.json"
+import ruleNames from "../rule-names.json"
 
 const config = {
   host: "router.example",

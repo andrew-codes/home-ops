@@ -12,7 +12,7 @@ cp "$root/infrastructure/base/arc/"{probe.py,targets.py} "$work/work/infrastruct
 cp "$root/infrastructure/base/arc/helm-release-runner-set.yaml" "$work/work/infrastructure/base/arc/"
 cp "$root/resources/k8s-ci/scripts/vm.ts" "$work/work/resources/k8s-ci/scripts/"
 cp "$root/resources/k8s/src/deployment/vars/storage-network.yml" "$work/work/resources/k8s/src/deployment/vars/"
-cp "$root/apps/unifi/src/ci/settings.ts" "$root/apps/unifi/src/ci/rules.json" "$work/work/apps/unifi/src/ci/"
+cp "$root/apps/unifi/src/ci/settings.ts" "$root/apps/unifi/src/ci/rule-names.json" "$work/work/apps/unifi/src/ci/"
 : > "$work/work/resources/k8s/._secrets/ci/.kube/config"
 cp -R "$root/infrastructure/base/arc/isolation-job/tests/bin" "$work/lab/"
 cp "$root/infrastructure/base/arc/isolation-job/tests/"{sitecustomize.py,phone_job_lab.py} "$work/lab/"

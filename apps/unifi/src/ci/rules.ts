@@ -4,7 +4,7 @@ import type { Check } from "../ports"
 import { CI } from "./settings"
 
 /**
- * `rule` is one of rules.json: a name with no address, MAC or other value of the
+ * `rule` is one of rule-names.json: a name with no address, MAC or other value of the
  * router's in it, so that the isolation job may repeat it in its log.
  */
 interface CiCheck extends Check {

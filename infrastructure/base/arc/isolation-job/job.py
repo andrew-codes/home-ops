@@ -90,8 +90,8 @@ def pin(path):
     return ':'.join((value[i:i + 2] for i in range(0, 64, 2)))
 
 def router_rules(value):
-    """The rules the reader names, each repeated only when rules.json holds it."""
-    known = set(json.loads((ROOT / 'apps/unifi/src/ci/rules.json').read_text()))
+    """The rules the reader names, each repeated only when rule-names.json holds it."""
+    known = set(json.loads((ROOT / 'apps/unifi/src/ci/rule-names.json').read_text()))
     said = ''
     for key, label in (('failed', 'Failed'), ('unchecked', 'Not checked')):
         names = value.get(key)
