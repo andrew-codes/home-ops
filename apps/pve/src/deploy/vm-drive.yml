@@ -21,10 +21,14 @@
     # Without these words an LVM report writes on the node (scripts/bin/home-ops-pve-read.py, LVM_READ_ONLY).
     vm_drive_lvm_read:
       [--nolocking, --config, devices/hints=none, --devicesfile=]
-    # What each check says of this run when it fails.
+    # Without an answer, also when the connection broke, Proxmox can have begun.
+    vm_drive_asked: >-
+      {{ vm_drive_given is defined and vm_drive_given is not skipped
+         and (vm_drive_given.stdout | default('{}', true) | from_json).stopped is not defined }}
+    # What this play says of itself when it stops.
     vm_drive_done: >-
       {{ 'This run asked Proxmox to make the storage, so a part of it can be there.'
-         if vm_drive_given is defined and vm_drive_given is changed else 'This run changed nothing.' }}
+         if vm_drive_asked | bool else 'This run changed nothing.' }}
 
   tasks:
     - name: Read the node's own name and the storages of the cluster
@@ -91,9 +95,9 @@
              '--add_storage', '1'] }}
       register: vm_drive_given
       when: not vm_drive_is_there | bool and vm_drive_apply | bool
-      # Without an answer, Proxmox can have begun.
-      changed_when: (vm_drive_given.stdout | default('{}', true) | from_json).stopped is not defined
+      changed_when: vm_drive_asked | bool
       failed_when: false
+      ignore_unreachable: true
 
     - name: Refuse unless Proxmox made it
       ansible.builtin.assert:
@@ -108,6 +112,8 @@
 
     - name: Check the storage
       when: vm_drive_is_there | bool or vm_drive_apply | bool
+      # The check after a read that got no answer fails, and an unreachable node would end the play without the last task.
+      ignore_unreachable: true
       block:
         - name: Read the storage's entry
           ansible.builtin.command:
@@ -134,8 +140,8 @@
               - not entry.disable | default(0) | int
               - "'images' in entry.content.split(',')"
             fail_msg: >-
-              The storage {{ vm_drive_storage }} is not the entry for VM disks of this node alone that this play makes.
-              {{ vm_drive_done }} Look at it in Proxmox: Datacenter, Storage.
+              The storage {{ vm_drive_storage }} is not the entry for VM disks of this node alone that this play makes. Look at
+              it in Proxmox: Datacenter, Storage.
             quiet: true
           vars:
             entry: "{{ vm_drive_entry.stdout | from_json }}"
@@ -168,8 +174,8 @@
               - vm_drive_pool.results[1].stdout is match(' *twi.a')
             fail_msg: >-
               The storage {{ vm_drive_storage }} is not an active thin pool on the whole of the new drive and on no other
-              ({{ drive.stopped | default('the new drive is ' ~ drive.path | default('unknown')) }}). {{ vm_drive_done }} Look at
-              it in Proxmox: the node's Disks, LVM-Thin.
+              ({{ drive.stopped | default('the new drive is ' ~ drive.path | default('unknown')) }}). Look at it in Proxmox: the
+              node's Disks, LVM-Thin.
             success_msg: >-
               PASS  {{ vm_drive_storage }} is an active thin pool for VM disks on the new drive, for this node alone.
           vars:
@@ -177,3 +183,8 @@
             below: >-
               {{ (vm_drive_pool.results[0].stdout | from_json).report[0].pv
                  | selectattr('vg_name', 'equalto', vm_drive_storage) | map(attribute='pv_name') | list }}
+      rescue:
+        - name: Say what this run did
+          ansible.builtin.fail:
+            msg: >-
+              The storage {{ vm_drive_storage }} did not pass "{{ ansible_failed_task.name }}". {{ vm_drive_done }}
