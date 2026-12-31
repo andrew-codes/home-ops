@@ -67,7 +67,7 @@
     "eslint": "^9.8.0",
     "eslint-config-prettier": "^10.2.0",
     "istanbul": "^0.4.5",
-    "istanbul-merge": "^1.1.1",
+    "istanbul-merge": "^2.0.0",
     "jest": "^30.5.2",
     "jest-util": "^29.7.0",
     "jest-when": "^3.7.0",
