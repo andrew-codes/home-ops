@@ -22,17 +22,16 @@
   become: true
 
 - name: Look for the Xcode command line tools
-  ansible.builtin.raw: xcode-select -p >/dev/null 2>&1 && echo present || echo absent
+  ansible.builtin.raw: "{{ command_line_tools_present }} && echo present || echo absent"
   register: clt_state
   changed_when: false
   check_mode: false
 
-# The touch file makes softwareupdate list the tools; this is the unattended way, and it needs no
-# Apple Account and no window.
+# The unattended way: it needs no Apple Account and no window.
 - name: Install the Xcode command line tools
   ansible.builtin.raw: |
     set -e
-    marker=/tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
+    marker={{ command_line_tools_marker | quote }}
     touch "$marker"
     label="$(softwareupdate -l 2>/dev/null | sed -n 's/^\* Label: \(Command Line Tools.*\)$/\1/p' | sort -V | tail -n 1)"
     if [ -z "$label" ]; then rm -f "$marker"; echo "softwareupdate lists no Command Line Tools" >&2; exit 1; fi

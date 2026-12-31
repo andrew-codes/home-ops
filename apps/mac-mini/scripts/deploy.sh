@@ -5,7 +5,8 @@
 # exec below, which hands it to the deploy on standard input instead, so no environment of yarn,
 # Node or any program the deploy starts (op, ssh, ansible-playbook) holds it. The subshell that
 # writes it there holds it until the pipe has taken it.
-# Options: --host=, --user=, --sshPublicKeysFile=, --devtools=false, and --log-folder= (read here, never passed on).
+# Options: --host=, --user=, --sshPublicKeysFile=, --devtools=false, --xcodeXip=, and --log-folder= (read here, never
+# passed on).
 set -euo pipefail
 
 # Nx and yarn above this script would already hold the password in their environments.

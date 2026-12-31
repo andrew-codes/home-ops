@@ -35,6 +35,11 @@ WORK_APP = MAC / "home/Library/Application Support/infinitary/work/app/Infinitar
 APP = WORK_APP / "Contents/Resources"
 APP_GIT = APP / "git/darwin-{}/bin/git".format(ARCH)
 AGENT = MAC / "home/Library/LaunchAgents/com.getinfinitary.infinitary.work.plist"
+UNREAL_STAND_IN = STAND_IN.with_name("unreal-tools-stand-in.sh")
+BREW = Path("/opt/homebrew/bin/brew")
+ARCHIVE = "/Users/operator/Xcode.xip"
+XCODE = re.search(r'^xcode_version: "(.+)"$', (harness.REPO / "apps/mac-mini/src/deployment/vars/main.yml").read_text(),
+                  re.M).group(1)
 # Ansible and the rest of the container keep the real time.
 LAUNCHER_HOOK = """
 import sys, time
@@ -121,15 +126,19 @@ def files_holding(lines, folders, but):
 
 def start_mac(host_key):
     """A stand-in for the Mac at 127.0.0.1: OpenSSH's own server, and an account whose tools are the ones the crew-tools
-    tests stand in for."""
+    and unreal-tools tests stand in for."""
     run("bash", str(STAND_IN), "setup", str(MAC))
+    run("bash", str(UNREAL_STAND_IN), "setup", str(MAC))
+    Path("/Applications").symlink_to(MAC / "Applications")
+    Path("/Library/Developer").mkdir(parents=True)
+    Path("/Library/Developer/CommandLineTools").symlink_to(MAC / "CommandLineTools")
     Path("/Users").mkdir()
     Path("/Users/operator").symlink_to(MAC / "home")
     # Ubuntu already has a group of this name, so the account gets none of its own.
     run("useradd", "--no-user-group", "--home-dir", "/Users/operator", "--shell", "/bin/bash", "--password", "*", "operator")
     Path("/bin/zsh").symlink_to(MAC / "shell")
-    Path("/opt/homebrew/bin").mkdir(parents=True, exist_ok=True)
-    Path("/opt/homebrew/bin/brew").symlink_to(STAND_IN)
+    BREW.parent.mkdir(parents=True, exist_ok=True)
+    BREW.symlink_to(STAND_IN)
     Path("/opt/homebrew/bin/git-lfs").symlink_to("/usr/bin/git-lfs")
     (MAC / "home/.ssh").mkdir()
     (MAC / "home/.ssh/config").write_text('Include "/Users/operator/.ssh/config.local"\n')
@@ -140,7 +149,8 @@ def start_mac(host_key):
     key.chmod(0o600)
     config = harness.FIXTURE / "sshd_config"
     config.write_text("ListenAddress 127.0.0.1\nHostKey %s\nPasswordAuthentication no\nLogLevel VERBOSE\n"
-                      "SetEnv CREW_TOOLS_STAND_IN=%s PATH=%s:/usr/bin:/bin\n" % (key, MAC / "state", MAC / "bin"))
+                      "SetEnv CREW_TOOLS_STAND_IN=%s UNREAL_TOOLS_STAND_IN=%s PATH=%s:/usr/bin:/bin\n"
+                      % (key, MAC / "state", MAC / "state", MAC / "bin"))
     Path("/run/sshd").mkdir(exist_ok=True)
     run("/usr/sbin/sshd", "-f", str(config), "-E", str(SSHD_LOG))
 
@@ -243,6 +253,11 @@ class Journey(unittest.TestCase):
         self.assertEqual({path.name: path.read_text() for path in ACCOUNT.iterdir()}, self.account)
         self.assertEqual(list(Path("/tmp").glob("hop*")), [])
         return done.returncode, dict(line.split("=", 1) for line in receipt.read_text().splitlines())
+
+    def notes(self):
+        """Every note of the last receipt. run_job's own answer keeps only the final one."""
+        return [line.split("=", 1)[1] for line in (harness.FIXTURE / "out/receipt").read_text().splitlines()
+                if line.startswith("NOTE=")]
 
     def accepted(self):
         """The fingerprints of the keys the Mac let in."""
@@ -463,10 +478,65 @@ class Journey(unittest.TestCase):
                 self.assertIn(said, JOB_OUTPUT.read_bytes())
                 self.assertEqual(sorted(set(self.held(home).items()) ^ set(before.items())), [])
 
+    # HOO-1600: "a reviewed job ... that firstmate can run", which takes "the .xip path as an input" and checks "that
+    # Apple signed it before expanding it". "A second run changes nothing." The receipt is all that a changing job
+    # returns, so its notes say what became of Xcode.
+    def test_requested_the_deploy_sets_up_the_tools_for_unreal_engine_from_the_archive_its_input_names(self):
+        BREW.unlink()
+        BREW.symlink_to(UNREAL_STAND_IN)
+        self.addCleanup(BREW.symlink_to, STAND_IN)
+        self.addCleanup(BREW.unlink)
+        archive = MAC / "home" / Path(ARCHIVE).name
+
+        archive.write_text("unsigned Xcode.app %s\n" % XCODE)
+        code, receipt = self.run_job("mac-mini:deploy-unreal-tools", "--input", ARCHIVE, host_key=self.host_public)
+        none = "Xcode none, selected CommandLineTools"
+        self.assertEqual((code, receipt["STAGE"], self.notes()),
+                         (1, "JOB", ["Stopped at - Require Apples own signature on the Xcode archive", "Before - " + none,
+                                     "After - " + none, "Changed - Epic Games Launcher"]))
+        self.assertEqual(CALLS.read_text(), "admin: brew reinstall --cask --force epic-games\n")
+
+        archive.write_text("apple Xcode.app %s\n" % XCODE)
+        code, receipt = self.run_job("mac-mini:deploy-unreal-tools", "--input", ARCHIVE, host_key=self.host_public)
+        self.assertEqual((code, receipt["STAGE"], receipt["CHANGES"], receipt["INPUT"]), (0, "OK", "yes", ARCHIVE), receipt)
+        self.assertEqual(CALLS.read_text().splitlines(), [
+            "admin: xip --expand Xcode.xip",
+            "root: xcode-select --switch CommandLineTools",
+            "root: xcodebuild -license accept",
+            "root: xcodebuild -runFirstLaunch",
+            "root: xcode-select --switch Xcode",
+            "admin: xcodebuild -downloadComponent MetalToolchain",
+        ])
+        now = "Xcode %s (folder %d), selected Xcode-app" % (XCODE.replace(".", "-"), (MAC / "Applications/Xcode.app").stat().st_ino)
+        self.assertEqual(self.notes(), ["Before - " + none, "After - " + now,
+                                        "Changed - Xcode, license, first launch, selection, Metal"])
+
+        archive.unlink()
+        code, receipt = self.run_job("mac-mini:deploy-unreal-tools", "--input", ARCHIVE, host_key=self.host_public)
+        self.assertEqual((code, receipt["STAGE"], self.notes()),
+                         (0, "OK", ["Before - " + now, "After - " + now, "Changed - nothing"]))
+        self.assertEqual(CALLS.read_text(), "")
+        fingerprint = run("ssh-keygen", "-lf", "-", input=self.job_public).split()[1]
+        self.assertEqual(self.accepted(), {fingerprint})
+
+        # Where Epic's upgrade to its new launcher left it on the real Mac.
+        own = MAC / "home/Applications"
+        own.mkdir()
+        self.addCleanup(shutil.rmtree, own)
+        (MAC / "Applications/Epic Games Launcher.app").rename(own / "Epic Games Launcher.app")
+        code, receipt = self.run_job("mac-mini:deploy-unreal-tools", "--input", ARCHIVE, host_key=self.host_public)
+        self.assertEqual((code, receipt["STAGE"], self.notes()),
+                         (0, "OK", ["Before - " + now, "After - " + now, "Changed - nothing"]))
+        self.assertEqual(CALLS.read_text(), "")
+        output = harness.FIXTURE / "out/output"
+        self.run_job("mac-mini:verify", "--output", str(output), host_key=self.host_public)
+        self.assertIn("PASS - the Epic Games Launcher is installed", output.read_text())
+
     # "Without ... weakening an SSH check".
     def test_requested_a_mac_with_another_host_key_is_never_logged_in_to(self):
         for job, extra in (("mac-mini:deploy-crew-tools", []), ("mac-mini:deploy-crew-signing", []),
-                           ("mac-mini:verify", []), ("mac-mini:deploy-repository", []), ("mac-mini:verify-repository", [])):
+                           ("mac-mini:verify", []), ("mac-mini:deploy-unreal-tools", ["--input", ARCHIVE]),
+                           ("mac-mini:deploy-repository", []), ("mac-mini:verify-repository", [])):
             with self.subTest(job=job):
                 code, receipt = self.run_job(job, *extra, host_key=self.other_public)
                 self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
@@ -480,10 +550,11 @@ class Journey(unittest.TestCase):
         run("ssh", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
             "operator@127.0.0.1", "true")
         self.assertEqual(len(self.accepted()), 1)
-        for job in ("mac-mini:deploy-crew-tools", "mac-mini:deploy-crew-signing", "mac-mini:verify",
-                    "mac-mini:deploy-repository", "mac-mini:verify-repository"):
+        for job, extra in (("mac-mini:deploy-crew-tools", []), ("mac-mini:deploy-crew-signing", []),
+                           ("mac-mini:verify", []), ("mac-mini:deploy-unreal-tools", ["--input", ARCHIVE]),
+                           ("mac-mini:deploy-repository", []), ("mac-mini:verify-repository", [])):
             with self.subTest(job=job):
-                code, receipt = self.run_job(job, host_key=self.host_public)
+                code, receipt = self.run_job(job, *extra, host_key=self.host_public)
                 self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
                 self.assertIn("Connection", SSHD_LOG.read_text())
                 self.assertEqual((self.accepted(), CALLS.read_text()), (set(), ""))

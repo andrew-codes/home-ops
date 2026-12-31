@@ -170,6 +170,78 @@ docker_desktop_item_check: "{{ docker_desktop_item_on }} && {{ docker_desktop_it
 docker_desktop_check: >-
   timeout 20 docker --host "unix://$HOME/.docker/run/docker.sock" info | grep 'Server Version'
 
+# Apple's standalone tools. xcode-select -p does not find them: once Xcode is selected, it answers with Xcode's folder.
+command_line_tools: /Library/Developer/CommandLineTools
+# Their python3 has to run too: Ansible's own comes from these tools while Xcode is replaced.
+command_line_tools_present: >-
+  test -x {{ command_line_tools }}/usr/bin/clang &&
+  DEVELOPER_DIR={{ command_line_tools }} {{ ansible_python_interpreter }} -c pass
+# While this file is there, softwareupdate lists the tools.
+command_line_tools_marker: /tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
+# Builds and runs a C program that includes a header of the SDK, in a folder it removes again.
+command_line_tools_check: >-
+  d="$(mktemp -d)" || exit 1;
+  printf '#include <stdio.h>\nint main(void) { puts("compiled"); return 0; }\n' > "$d/main.c" &&
+  DEVELOPER_DIR={{ command_line_tools }} xcrun clang -o "$d/main" "$d/main.c" && "$d/main"; rc=$?; rm -rf "$d"; exit $rc
+
+# What Unreal Engine needs to build here (tasks/parts/unreal-tools.yml). `check` exits 0 only when the tool works, and
+# downloads nothing. deploy and verify run it as the admin.
+epic_launcher_app: /Applications/Epic Games Launcher.app
+# Homebrew installs the launcher in the first folder. Epic's upgrade to its new launcher installs that one in the
+# second and ends the first, so an app in either counts, whatever its version.
+epic_launcher_apps:
+  - "{{ epic_launcher_app }}"
+  - "{{ admin_home }}/Applications/{{ epic_launcher_app | basename }}"
+# Epic's team at Apple. The new launcher has another identifier than the old one, and the same team.
+epic_signature: '=anchor apple generic and certificate leaf[subject.OU] = "96DBZ92D3Y"'
+# The one place that names the Xcode version. A deploy replaces an installed Xcode of another version.
+xcode_version: "27.3"
+xcode_app: /Applications/Xcode.app
+xcode_developer: "{{ xcode_app }}/Contents/Developer"
+xcodebuild: "{{ xcode_developer }}/usr/bin/xcodebuild"
+xcode_installed: >-
+  [ "$(plutil -extract CFBundleShortVersionString raw -o - {{ xcode_app }}/Contents/Info.plist)" = {{ xcode_version }} ]
+# Each deploy makes a folder of its own in here to expand Xcode, on the disk /Applications is on.
+xcode_expand_in: "{{ admin_home }}/Library/Caches"
+# Where a replaced Xcode waits until the new one is in place. The same folder, so that it moves back in one step.
+xcode_replaced: "{{ xcode_app | dirname }}/.{{ xcode_app | basename }}.replaced"
+# Which Xcode is there and whose tools are selected. The folder's number changes when another copy takes its place. A
+# note of the job's receipt holds this, and takes 100 characters.
+xcode_reading: >-
+  version="$(plutil -extract CFBundleShortVersionString raw -o - {{ xcode_app }}/Contents/Info.plist)" &&
+  app="$version (folder $(ls -di {{ xcode_app }} | awk '{print $1}'))" || app=none;
+  echo "Xcode $app, selected $(xcode-select -p | grep -oE 'CommandLineTools|[^/]+\.app')"
+# Apple's servers have left this download hanging. The job that runs this part has 30 minutes in all.
+metal_download_minutes: 10
+# Adds `notes` to the job's receipt, in the characters it takes: no dot, colon, slash or apostrophe.
+unreal_tools_note: >-
+  printf '%s\n' {{ notes | map('replace', "'", '') | map('regex_replace', '[^A-Za-z0-9 _(),-]', '-')
+  | map('quote') | join(' ') }} >> "${HOME_OPS_NOTES:-/dev/null}"
+unreal_tools:
+  # The app's own program, because the folder alone starts nothing. Only the program's signature is read: Finder adds
+  # metadata to an app that works, and codesign's strict check of the whole app then refuses it.
+  epic:
+    name: the Epic Games Launcher is installed
+    check: >-
+      for app in {{ epic_launcher_apps | map('quote') | join(' ') }}; do
+      program="$app/Contents/MacOS/$(plutil -extract CFBundleExecutable raw -o - "$app/Contents/Info.plist")" &&
+      test -f "$program" && test -x "$program" &&
+      codesign --verify --ignore-resources -R {{ epic_signature | quote }} "$app" && exit 0;
+      done; exit 1
+  # xcrun clang refuses to run until the license is accepted.
+  xcode:
+    name: Xcode {{ xcode_version }} is installed and selected, with its license accepted and its first launch done
+    check: >-
+      {{ xcode_installed }} && [ "$(xcode-select -p)" = {{ xcode_developer }} ] &&
+      {{ xcodebuild }} -checkFirstLaunchStatus && xcrun clang --version
+  # Compiles, because Xcode can call the toolchain installed while its compiler still does not run.
+  metal:
+    name: Xcode's Metal compiler builds a shader
+    check: >-
+      d="$(mktemp -d)" || exit 1; echo 'kernel void nothing() {}' > "$d/nothing.metal" &&
+      xcrun --sdk macosx metal -c "$d/nothing.metal" -o "$d/nothing.air" && test -s "$d/nothing.air"; rc=$?;
+      rm -rf "$d"; exit $rc
+
 admin_home: "/Users/{{ admin_username }}"
 
 # The CI accounts this repository created and the cleanup deletes (tasks/cleanup.yml). Nothing else

@@ -6,7 +6,7 @@ import {
   expectedFingerprint,
   readRepositoryHostKey,
 } from "./repository-host-key"
-import { withHost } from "./host"
+import { withHost, xcodeArchive } from "./host"
 import { runPlaybook } from "./playbook"
 import { checkCrewSigningKey, readCrewSigningKey } from "./crew-signing-secret"
 
@@ -15,6 +15,7 @@ const parts = [
   "crew-tools",
   "crew-signing",
   "crew-signing-verify",
+  "unreal-tools",
   "repository",
   "verify-repository",
 ]
@@ -42,6 +43,7 @@ const run = async (
       "The crew-signing part requires the home-ops 1Password vault.",
     )
   }
+  const archive = xcodeArchive(options)
   process.env.OP_VAULT ||= defaultOnePasswordVault
   const signingKey =
     part === "crew-signing" ? await readCrewSigningKey(configurationApi) : ""
@@ -106,7 +108,12 @@ const run = async (
       runPlaybook(
         path.join(__dirname, "..", "src", "deployment", "part.yml"),
         host.ip,
-        { ...host.hostVars, mac_mini_part: part, ...repositoryVars },
+        {
+          ...host.hostVars,
+          mac_mini_part: part,
+          ...archive,
+          ...repositoryVars,
+        },
         signingKey
           ? { ...repositorySecrets, crew_signing_key: signingKey }
           : repositorySecrets,

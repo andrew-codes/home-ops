@@ -4,6 +4,7 @@ import {
   devtoolsGate,
   tailnetJoined,
   withHost,
+  xcodeArchive,
 } from "../host"
 import { runPlaybook } from "../playbook"
 
@@ -70,8 +71,8 @@ describe("deploy and verify", () => {
     expect(Object.keys(secrets)).toEqual(["admin_ssh_public_keys"])
   })
 
-  // HOO-1069 and HOO-1160: send one named part to the narrow play without the full deploy's credentials.
-  it.each(["op", "crew-tools"])(
+  // HOO-1069, HOO-1160 and HOO-1600: send one named part to the narrow play without the full deploy's credentials.
+  it.each(["op", "crew-tools", "unreal-tools"])(
     "runs only the named %s part over the existing SSH connection",
     async (part) => {
       const { default: deployPart } = await import("../deploy-part")
@@ -92,6 +93,24 @@ describe("deploy and verify", () => {
       expect(tailnetJoined).not.toHaveBeenCalled()
     },
   )
+
+  // HOO-1600: "take the .xip path as an input", in the part and in the full deploy that runs the same part.
+  it("hands the Xcode archive's path to the play, and refuses a bad one before it connects", async () => {
+    const { default: deploy } = await import("../deploy")
+    const { default: deployPart } = await import("../deploy-part")
+    const part = "unreal-tools"
+    const xcodeXip = "/Users/admin/Xcode_27.3.xip"
+    await deployPart(api, undefined, { part, xcodeXip })
+    await deploy(api, { xcodeXip }, undefined)
+    expect(
+      jest.mocked(runPlaybook).mock.calls.map((call) => call[2].xcode_xip),
+    ).toEqual([xcodeXip, xcodeXip])
+    jest.mocked(withHost).mockClear()
+    const bad = { part, xcodeXip: "Xcode.xip" }
+    await expect(deployPart(api, undefined, bad)).rejects.toThrow(/xcodeXip/)
+    await expect(deploy(api, bad, undefined)).rejects.toThrow(/xcodeXip/)
+    expect(withHost).not.toHaveBeenCalled()
+  })
 
   // HOO-1160: a part needs no admin password, and one in its environment would reach every program it starts.
   it("refuses to deploy a part with a password in its environment", async () => {
@@ -171,6 +190,19 @@ describe("what may reach a command line or a file name", () => {
       expect(() => assertIpv4(ip)).toThrow()
     },
   )
+  // The path goes into Ansible's templates and into a shell command on the Mac.
+  it.each([
+    "~/Xcode.xip",
+    "/Users/admin/Xcode.app",
+    "/Users/admin/my Xcode.xip",
+    "/Users/admin/{{ x }}.xip",
+    "/tmp/$(id).xip",
+    "/tmp/a.xip\n",
+    "",
+    true,
+  ])("refuses the archive path %j", (xcodeXip) => {
+    expect(() => xcodeArchive({ xcodeXip })).toThrow(/full path on the Mac/)
+  })
   it("turns --devtools=false into the play's switch", () => {
     expect(devtoolsGate({ devtools: false })).toEqual({
       devtools_enabled: false,
