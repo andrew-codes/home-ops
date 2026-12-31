@@ -102,11 +102,11 @@ against the one in 1Password. It reads no SSH configuration of the account, and 
 
 | Tool                                     | How it gets there                                                            | What the check proves                                                                                            |
 | ---------------------------------------- | ---------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| Epic Games Launcher                      | Homebrew's `epic-games` cask. The launcher updates itself afterwards.        | The app is in `/Applications`.                                                                                   |
+| Epic Games Launcher                      | Homebrew's `epic-games` cask. The launcher updates itself afterwards.        | The app is in `/Applications` and holds its program.                                                             |
 | Xcode, in the version of `xcode_version` | An `.xip` file from Apple that is already on the Mac                         | This version is in `/Applications` and selected. Its license is accepted and its first launch is done.           |
 | Metal toolchain                          | `xcodebuild -downloadComponent MetalToolchain`, which needs no Apple Account | The compiler builds a tiny shader. Xcode can call the toolchain installed while the compiler still does not run. |
 
-Apple gives Xcode's `.xip` only to a signed-in Apple Account, so the deploy never downloads it. Download the file, copy it to the Mac and give its path there with `--xcodeXip`. The path can hold letters, digits, dots, dashes, underscores and slashes. With approval, this command installs and checks only these tools:
+Apple gives Xcode's `.xip` only to a signed-in Apple Account, so the deploy never downloads it. A person signs in to Apple in a browser, and that is all they do. The task that needs Xcode then downloads the file, copies it to the Mac and checks that both copies have the same SHA-256. It deploys with the file's path on the Mac (`--xcodeXip`). The path can hold letters, digits, dots, dashes, underscores and slashes. With approval, this command installs and checks only these tools:
 
 ```sh
 yarn nx run mac-mini:deploy-part --part=unreal-tools --xcodeXip=<path on the Mac>
@@ -116,16 +116,18 @@ It needs no admin password and restarts nothing. The connection rules of the 1Pa
 
 The deploy, the full one included, needs the `.xip` only when this version of Xcode is missing, such as after a wipe. It then does these steps in order:
 
-1. It stops unless `pkgutil` says that Apple itself signed the file. A developer's signature is not enough.
-2. It expands the file in the admin's cache folder. It stops if the file holds another version.
-3. It replaces the Xcode in `/Applications`.
-4. It accepts the license, does the first launch and then selects Xcode. In the other order, `git` and `python3` refuse to run for the whole Mac until the license is accepted.
+1. It stops unless Apple's standalone command line tools are there, because the Mac works with them while Xcode is replaced. The full deploy installs them.
+2. It stops unless `pkgutil` says that Apple itself signed the file. A developer's signature is not enough.
+3. It expands the file into a new folder in the admin's cache folder. It stops if the file holds another version.
+4. It moves the old Xcode aside and puts the new one in `/Applications`. If that fails, the old one goes back and is selected again.
+5. It accepts the license, does the first launch and then selects Xcode. In the other order, `git` and `python3` refuse to run for the whole Mac until the license is accepted.
+6. It removes the old Xcode.
 
-A second run changes nothing. If a run stops, the next one finishes what is left. The download of the Metal toolchain stops after 10 minutes (`metal_download_minutes`) and says so. Deploy again to try it once more.
+The deploy never changes or deletes the `.xip`. A second run changes nothing. If a run stops, the next one finishes what is left. The download of the Metal toolchain stops after 10 minutes (`metal_download_minutes`) and says so. Deploy again to try it once more.
 
 To move to another Xcode, change `xcode_version` in `src/deployment/vars/main.yml` and deploy with the `.xip` of that version. The deploy replaces the old one. Unreal Engine 5.9.0 accepts Xcode 15.2.0 up to 27.9.0.
 
-On firstmate the same part runs as the reviewed job `mac-mini:deploy-unreal-tools`. Its `--input` is the path of the `.xip` on the Mac, which the job always asks for. The job reads the file only when that Xcode is missing. If it stops, its receipt names the step ([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)).
+On firstmate the same part runs as the reviewed job `mac-mini:deploy-unreal-tools`. Its `--input` is the path of the `.xip` on the Mac, which the job always asks for. The job reads the file only when that Xcode is missing. Its receipt says which Xcode was there before and after, what the job changed, and at which step it stopped ([Home Ops jobs](../../scripts/bin/home-ops-jobs.md)).
 
 ## Restricted repository access
 

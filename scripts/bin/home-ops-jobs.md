@@ -485,9 +485,12 @@ Mac mini, and never makes a key. It stops before reaching the Mac when the item'
 saved public key. Its receipt says whether crew signing was `already in place`, was `changed`, or kept the key and `changed` its Git settings
 ([Mac mini README](../../apps/mac-mini/README.md#crew-commit-signing)).
 
-When `mac-mini:deploy-unreal-tools` stops, a `NOTE=Stopped at - ` line names the step. It downloads Xcode's Metal
-toolchain from Apple when that is missing. [The Mac mini README](../../apps/mac-mini/README.md#tools-for-unreal-engine)
-says what it installs and when it reads the `.xip`.
+The receipt of `mac-mini:deploy-unreal-tools` says in `NOTE=` lines what the job found and did. `Before - ` and
+`After - ` give the version of Xcode, the number of its folder and whose tools are selected. The number changes when
+another copy takes Xcode's place. `Changed - ` lists the steps that changed something, or `nothing`. When the job
+stops, `Stopped at - ` names the step. The job downloads Xcode's Metal toolchain from Apple when that is missing.
+[The Mac mini README](../../apps/mac-mini/README.md#tools-for-unreal-engine) says what it installs and when it reads
+the `.xip`.
 
 `ci:network-isolation` changes only the CI cluster, where it makes one probe pod and removes it. It keeps its
 results on firstmate, since a changing job returns only its receipt
