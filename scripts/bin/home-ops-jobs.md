@@ -359,13 +359,14 @@ write holds up is left out.
 This is a changing job, because it writes on the node. It writes within 80 MiB of the new drive alone, and changes no
 setting. At its end it fills that place with zeros again and leaves only its mark of 4 KiB. The mark says that a test of this
 drive came to its end on the node. It does not say that the drive passed, or that the job got the result: the connection can
-break in the moment that the mark is written. So a result counts only when the job itself received it, which is `STAGE=OK`
-on the receipt of the last run.
+break in the moment that the mark is written. So a result counts only when the job itself received it, and the drive passed
+only when the receipt of the last run says `STAGE=OK`.
 
 The program ends when the look at the drive takes more than 25 minutes, and three minutes after that look at the latest. It
 also stops when the job is killed or the connection is cut, and after 15 seconds when the network goes silent. It then has 5
-seconds to fill the place with zeros, and leaves no mark unless it was already writing it. One case takes longer: when the drive stops answering, a write can
-hang inside the kernel, and the program then stays until the drive answers or the node restarts.
+seconds to fill the place with zeros, and leaves no mark unless it was already writing it. One case takes longer: when the
+drive stops answering, a write can hang inside the kernel, and the program then stays until the drive answers or the node
+restarts.
 
 A test cannot clear the place when it reaches its limit of three minutes, when it is killed on the node or when the power
 fails. What it wrote then stays, and the drive counts as not blank.
