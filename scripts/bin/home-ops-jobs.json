@@ -632,7 +632,7 @@
   "pve-node-2:disk-sync": {
     "changes": true,
     "firstmate": true,
-    "timeoutSeconds": 300,
+    "timeoutSeconds": 1800,
     "command": ["/usr/bin/python3", "-I", "scripts/bin/home-ops-disk-sync.py"],
     "env": {
       "HOME_OPS_PVE_NODE_2_HOST": "{field:op://home-ops/pve-node-2/host}",

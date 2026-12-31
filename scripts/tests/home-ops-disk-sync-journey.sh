@@ -18,6 +18,7 @@ for test in "${tests[@]}"; do
   [ "$test" != a_real_disk ] || storage=(-v /var/lib/drive)
   docker run --rm --label "home-ops.test-folder=$HOME_OPS_TEST_FOLDER" --network none --cgroupns private \
     --security-opt writable-cgroups=true --device /dev/loop-control --device-cgroup-rule 'b 7:* rwm' \
+    --tmpfs /sys/dev/block --security-opt apparmor=unconfined \
     -v "$TESTS_DIR/../..:/source:ro" "${storage[@]}" "$journey" \
     python3 -B /source/scripts/tests/home-ops-disk-sync-journey-container.py "Journey.test_$test" \
     >"$TMPDIR/$test" 2>&1 &

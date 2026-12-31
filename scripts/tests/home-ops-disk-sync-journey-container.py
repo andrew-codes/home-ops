@@ -43,9 +43,6 @@ class Journey(disk.SentToTheNode):
 
     def launch(self, drive=None, without=None):
         """The exit status and the receipt of a run through the launcher, without one field of the node's sign-in."""
-        state = disk.nodes.healthy()
-        disk.fit(state, self.drive)
-        (disk.nodes.FIXTURE / "state.json").write_text(json.dumps(state))
         if drive:
             disk.ENVIRONMENT.write_text("".join("export %s=%s\n" % one for one in drive.items()))
         text = lambda name: (disk.nodes.FIXTURE / name).read_text()
@@ -86,17 +83,17 @@ class Journey(disk.SentToTheNode):
         self.assertEqual(self.drive.holders(), set())
         # At its real length too, all the program wrote is in the one place.
         used = sorted(self.drive.used())
-        self.assertTrue(used and disk.GIB <= used[0] and used[-1] < disk.GIB + disk.PLACE, (used[:1], used[-1:]))
-        self.assertSentOnly("60", "64", "180", "15")
+        self.assertTrue(used and disk.PLACE <= used[0] and used[-1] < disk.PLACE_END, (used[:1], used[-1:]))
+        self.assertSentOnly("60", "64", "1500", "180", "15")
 
     def test_a_fast_drive(self):
         code, receipt, kept = self.run_entry({"LD_PRELOAD": disk.SLOW_DRIVE, "SYNC_US": 1000})
         self.assertMeasuredInItsPlace(kept)
-        self.assertRegex(kept, r"\nPASS  the new WD_BLACK SN850X of pve-node-2 [^\n]* in these 120 seconds\n\Z")
+        self.assertRegex(kept, r"\nPASS  the new drive of pve-node-2 [^\n]* in these 120 seconds\n\Z")
         self.assertEqual((code, receipt["STAGE"], receipt["CHANGES"]), (0, "OK", "yes"))
 
     def test_a_slow_drive(self):
-        code, receipt, kept = self.run_entry({"LD_PRELOAD": disk.SLOW_DRIVE, "SYNC_US": 6000})
+        code, receipt, kept = self.run_entry({"LD_PRELOAD": disk.SLOW_DRIVE, "SYNC_US": 12000})
         self.assertMeasuredInItsPlace(kept)
         self.assertIn("FAIL  do not move k8s-main: alone, 99 of 100 syncs must end in under 10.00 ms", kept)
         self.assertEqual((code, receipt["STAGE"], receipt["CHANGES"]), (1, "JOB", "yes"))

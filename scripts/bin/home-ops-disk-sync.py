@@ -2,9 +2,9 @@
 """The job pve-node-2:disk-sync (home-ops-jobs.md): whether the new drive fitted in pve-node-2 for VM disks completes
 small synced writes fast enough for etcd, before the drive gets its storage and k8s-main moves there.
 
-It signs in to pve-node-2 alone. It sends the reads of home-ops-pve-read.py that tell which drive is the new one, then
-home-ops-disk-sync-node.py, which writes on that drive only while it is blank. The figures and the verdict stay on this
-computer, since a job that changes something returns only its receipt. The job succeeds only on a pass."""
+It signs in to pve-node-2 alone and sends it one program, home-ops-disk-sync-node.py. That finds the new drive, reads all
+of it, and writes on it only when nothing but an earlier test of the same drive ever did. The figures and the verdict stay
+on this computer, since a job that changes something returns only its receipt. The job succeeds only on a pass."""
 from importlib.util import module_from_spec, spec_from_file_location
 import json
 import math
@@ -33,14 +33,15 @@ def load(path):
 READ, ON_NODE = load(BIN / 'home-ops-pve-read.py'), load(PROGRAM)
 
 NODE = 'pve-node-2'
-# How the fitted drive names its model, before its size. Linux numbers NVMe drives in the order it finds them, so a new
-# drive can take the name that another one had.
-MODEL = 'WD_BLACK SN850X '
 # The account's home as the system records it: the job's HOME goes with the run.
 STATE = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/state/home-ops/disk-sync'
-# Of each of the two parts, and of the whole test on the node. The rest is for the look whether the drive is blank and
-# the last writes of a slow drive. This computer waits MARGIN longer, for the sign-in and the answer.
-SECONDS, LIMIT, MARGIN = 60, 180, 15
+# Of each of the two parts, and of both with the last writes of a slow drive.
+SECONDS, LIMIT = 60, 180
+# Of the look at the whole drive before them, which reads 2 TB. PCIe 3.0 lets it do that in about 11 minutes. The launcher
+# gives no job of this kind more than 30 in all.
+LOOK = 1500
+# This computer waits this much longer than the node, for the sign-in and the answer.
+MARGIN = 15
 # The test ends itself after this long without a sign of this job, which gives one every second.
 SILENT = 15
 # Near the most any guest of the node wrote over five minutes in the week before this was set, 61 MB/s.
@@ -61,27 +62,10 @@ class Unproven(Exception):
     """The test has no result, so nothing shows that the drive is fast enough."""
 
 
-def empty_nvme_drives(tree):
-    """The path and number of each NVMe drive of an `lsblk` tree that has no partition and no volume on it."""
-    return {one['path']: one['maj:min'] for one in tree
-            if one['type'] == 'disk' and one['path'].startswith('/dev/nvme') and not one.get('children')}
-
-
-def new_drive():
-    """The path and number of the new drive, once it is certain that one drive alone can be it. Whether it is blank is
-    for the program on the node, which looks while it holds the drive."""
-    tree = json.loads(READ.answer(NODE, ['lsblk', '-J', '--tree', '-o', 'PATH,TYPE,MAJ:MIN']))['blockdevices']
-    found = [one for one in empty_nvme_drives(tree).items()
-             if str(READ.smartctl(NODE, '-i', '-H', '-A', one[0]).get('model_name')).startswith(MODEL)]
-    if len(found) != 1:
-        raise Unproven(f'{len(found) or "no"} empty {MODEL.strip()} drives were found in {NODE}, and there has to be one')
-    return found[0]
-
-
-def run_test(drive, number):
+def run_test():
     """What the program on the node answered: its exit status and what it printed."""
-    words = ['/usr/bin/python3', '-I', '-c', PROGRAM.read_text(), drive, number,
-             *map(str, (SECONDS, LOAD_MIB_PER_SECOND, LIMIT, SILENT))]
+    words = ['/usr/bin/python3', '-I', '-c', PROGRAM.read_text(), 'measure',
+             *map(str, (SECONDS, LOAD_MIB_PER_SECOND, LOOK, LIMIT, SILENT))]
     # The program ends when its stdin closes or stays silent. This process alone holds the writing end, so that happens
     # when the job ends in any way, also when it is killed and ssh is not. It holds the reading end too, so that a write
     # never fails because ssh has just ended.
@@ -89,7 +73,7 @@ def run_test(drive, number):
     with subprocess.Popen([*READ.sign_in(NODE), ' '.join(shlex.quote(word) for word in words)], stdin=stdin,
                           stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as running:
         try:
-            for _ in range(LIMIT + MARGIN):
+            for _ in range(LOOK + LIMIT + MARGIN):
                 os.write(held, b'.')
                 try:
                     printed, _ = running.communicate(timeout=1)
@@ -154,15 +138,14 @@ def judge(answer):
 def test():
     """The lines to keep, and whether the drive passed."""
     try:
-        figures, stops = judge(read_answer(*run_test(*new_drive())))
-    except (KeyError, ValueError, OSError, Unproven, READ.Refused, READ.Unread, subprocess.TimeoutExpired) as error:
-        # The other types' text can carry what a node or a tool said.
-        why = str(error) if isinstance(error, (Unproven, READ.Refused, READ.Unread)) else type(error).__name__
+        figures, stops = judge(read_answer(*run_test()))
+    except (KeyError, ValueError, OSError, Unproven) as error:
+        # The other types' text can carry a setting of the job's, such as the node's address.
+        why = str(error) if isinstance(error, Unproven) else type(error).__name__
         return [f'FAIL  do not move k8s-main: nothing shows that etcd can run on {NODE}. {why}'], False
     if stops:
         return figures + [f'FAIL  do not move k8s-main: {stop}' for stop in stops], False
-    return figures + [f'PASS  the new {MODEL.strip()} of {NODE} was fast enough for etcd in these '
-                      f'{2 * SECONDS} seconds'], True
+    return figures + [f'PASS  the new drive of {NODE} was fast enough for etcd in these {2 * SECONDS} seconds'], True
 
 
 def main():

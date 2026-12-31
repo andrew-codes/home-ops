@@ -312,22 +312,26 @@ Windows in its own workflow.
 Run it once the drive is [fitted](../../apps/pve/README.md#a-drive-for-vm-disks) and before the drive gets its storage. If
 it does not end with `OK`, do not move `k8s-main`.
 
-[`home-ops-disk-sync.py`](home-ops-disk-sync.py) signs in to `pve-node-2` alone. It looks for an NVMe drive that calls
-itself a `WD_BLACK SN850X` and has no partition and no volume on it, and it stops unless there is exactly one. Then it runs
-[`home-ops-disk-sync-node.py`](home-ops-disk-sync-node.py) there, which stops unless the drive is blank:
+[`home-ops-disk-sync.py`](home-ops-disk-sync.py) signs in to `pve-node-2` alone and runs
+[`home-ops-disk-sync-node.py`](home-ops-disk-sync-node.py) there. That program writes nothing unless all of this holds:
 
+- Exactly one NVMe drive says that it is a `WD_BLACK SN850X` of 2 TB. Linux gives a path such as `/dev/nvme1n1` to whichever
+  drive it finds first, so the program opens the drive by its lasting identity and asks for that again once it has it.
 - No file system, LVM or RAID uses the drive or a partition of it. The kernel refuses the test otherwise, and refuses those
   the drive until the test ends.
-- The first and the last 64 MiB of the drive read as zeros. A partition table, a file system, LVM and RAID keep their own
-  records there.
-- The place that the test writes to reads as zeros too.
+- The whole drive reads as zeros. One place of 80 MiB can hold something else, but only when it begins with the mark that an
+  earlier test left there on this same drive.
 
-So it never writes over a byte that holds something. A drive that was erased in a way that does not leave zeros counts as
-not blank, and the test then writes nothing.
+So it never writes over data. A drive that was erased in a way that does not leave zeros counts as not blank, and the test
+then writes nothing. The program reads all 2 TB to know this, which takes about 10 to 20 minutes.
+[`pve:add-vm-drive`](../../apps/pve/README.md#a-drive-for-vm-disks) makes the same check before it gives the drive its
+storage, and also asks that the last test of this drive came to its end.
 
-The program writes 2300 bytes and calls `fdatasync` 50 times a second. After each of these it writes one block of 4096
-bytes and calls `fdatasync` again, because a file system often writes its journal after a sync of `etcd`'s log. The two
-together count as one sync. The first minute has no load. The second minute has a load of 64 MiB a second beside it.
+Then the program writes 2300 bytes and calls `fdatasync` 50 times a second. Each of these is one sync, with one flush of the
+drive. The first minute has no load. The second minute has a load of 64 MiB a second beside it.
+
+The figures leave out what the file system of a VM adds. It can flush its own journal after a sync of `etcd`'s log: on Linux
+6.8, `ext4` did so for 56 of 100 syncs of this size. So a result close to a limit is a weaker sign than one far below it.
 
 The move stops on any of these results. The limits were set before the drive was measured:
 
@@ -343,11 +347,12 @@ A sync counts from the moment it was due, so a stall also counts against the syn
 to its pace: by the program's clock, each write of 1 MiB comes at least 1/64 second after the one before it. What a slow
 write holds up is left out.
 
-This is a changing job, because it writes on the node. It writes 79 MiB at most, on the new drive alone, and changes no
-setting. What it wrote stays there: a later run takes another place, and the drive's storage is made over it. The program
-on the node ends after three minutes at the latest. It ends at once when the job is killed or the connection is cut, and
-after 15 seconds when the network goes silent. One case takes longer: when the drive stops answering, a write can hang
-inside the kernel, and the program then stays until the drive answers or the node restarts.
+This is a changing job, because it writes on the node. It writes within 80 MiB of the new drive alone, and changes no
+setting. What it wrote stays there: a later run writes in the same place, and the drive's storage is made over it. The
+program ends when the look at the drive takes more than 25 minutes, and three minutes after that look at the latest. It ends
+at once when the job is killed or the connection is cut, and after 15 seconds when the network goes silent. One case takes
+longer: when the drive stops answering, a write can hang inside the kernel, and the program then stays until the drive
+answers or the node restarts.
 
 A changing job returns only its receipt. The figures and the verdict are on firstmate, in a new file for each run in
 `~/.local/state/home-ops/disk-sync`. The name of the file starts with the time of the run in UTC. Read the receipt
