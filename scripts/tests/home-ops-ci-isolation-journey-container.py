@@ -85,12 +85,17 @@ with (state / "calls").open("a") as calls:
     calls.write("kubectl " + action + ("-pod" if action == "get" and "pod" in args else "") + "\n")
 spec = json.loads(Path("/fixture/repo/template.json").read_text())
 if action == "get" and "pod" in args:
+    # Only the pod that was made may be read back: an empty answer for another name says nothing about it.
+    if args[args.index("pod") + 1] != (state / "made").read_text():
+        sys.exit(1)
     if (state / "pod").exists():
         print("pod/" + args[args.index("pod") + 1])
 elif action == "get":
     print(json.dumps({"spec": {"values": {"template": {"spec": spec}}}}))
 elif action == "create":
-    (state / "agent").write_text(json.load(sys.stdin)["spec"]["containers"][0]["command"][-1])
+    pod = json.load(sys.stdin)
+    (state / "made").write_text(pod["metadata"]["name"])
+    (state / "agent").write_text(pod["spec"]["containers"][0]["command"][-1])
     (state / "pod").touch()
 elif action == "attach":
     if (state / "hold").exists():
@@ -102,7 +107,7 @@ elif action == "attach":
                       PYTHONPATH="/fixture/repo/infrastructure/base/arc/isolation-job/tests")
     os.execv(sys.executable, [sys.executable, "-u", "-c", (state / "agent").read_text()])
 elif action == "delete":
-    if (state / "delete-fails").exists():
+    if (state / "delete-fails").exists() or args[args.index("pod") + 1] != (state / "made").read_text():
         sys.exit(1)
     (state / "pod").unlink(missing_ok=True)
 '''

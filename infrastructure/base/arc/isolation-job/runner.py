@@ -36,6 +36,9 @@ def remove(base, podname):
     left = capture(base + ['get', 'pod', podname, '--ignore-not-found=true', '-o', 'name'])
     if left.returncode or left.stdout.strip():
         raise Unproven('Runner pod cleanup is unconfirmed')
+
+def settled(handle):
+    handle.unlink()
     print('Runner probe pod confirmed removed.', flush=True)
 
 def settle(kubectl, config, handle):
@@ -49,7 +52,7 @@ def settle(kubectl, config, handle):
     except (OSError, ValueError, KeyError, TypeError):
         raise Unproven('A kept pod cleanup record is not one this job writes') from None
     remove(client(kubectl, config), podname)
-    handle.unlink()
+    settled(handle)
 
 def template(base, root):
     manifest = pathlib.Path(root) / 'infrastructure/base/arc/helm-release-runner-set.yaml'
@@ -121,7 +124,7 @@ def run(kubectl, config, root, agent, inventory, probe, evidence):
                 remove(base, podname)
                 if not confirmed:
                     raise Unproven('Runner pod cleanup is unconfirmed')
-                handle.unlink()
+                settled(handle)
             except BaseException:
                 raise Unproven('Runner pod cleanup is unconfirmed') from None
     if failure:

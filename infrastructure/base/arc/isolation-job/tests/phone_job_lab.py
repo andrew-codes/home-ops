@@ -234,6 +234,7 @@ sys.exit(phone.main())
         # A pod whose job is gone is stopped by the cluster: after the 120 s wait for it, the 150 s attach and 30 more.
         self.assertEqual((self.path / 'ci-deadline').read_text(), '300')
         self.assertIn('Runner probe pod confirmed removed.', p.stdout.decode())
+        self.assertEqual((self.path / 'ci-deleted').read_text(), (self.path / 'ci-created').read_text() + '\n')
         log = (self.path / 'log').read_text().splitlines()
         self.assertLess(log.index('router'), log.index('ssh-control-before'))
         self.assertLess(log.index('ssh-control-before'), log.index('ssh-host'))
@@ -284,6 +285,8 @@ sys.exit(phone.main())
                 self.assertNotIn('standin-private-name', p.stdout.decode())
                 if mode in {'cleanup', 'lingers', 'pod-create', 'lost-ack', 'interrupt-delete'}:
                     self.assertIn('cleanup is unconfirmed', p.stdout.decode())
+                    # A create nobody acknowledged may still arrive, so an empty read does not show the pod gone.
+                    self.assertNotIn('confirmed removed', p.stdout.decode())
                 if mode == 'python-missing':
                     self.assertIn('Python 3 is missing', p.stdout.decode())
                 elif mode == 'target-answer':

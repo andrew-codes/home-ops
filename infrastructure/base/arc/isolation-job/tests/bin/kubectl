@@ -19,6 +19,9 @@ with (state / 'log').open('a') as log:
     log.write('ci ' + action + ('-pod' if action == 'get' and 'pod' in args else '') + '\n')
 
 if 'get' in args and 'pod' in args:
+    # An empty answer for another pod's name says nothing about the one deleted.
+    if args[args.index('pod') + 1] != (state / 'ci-asked').read_text():
+        sys.exit(1)
     if (state / 'ci-pod').exists():
         print('pod/' + args[args.index('pod') + 1])
     sys.exit(0)
@@ -33,6 +36,7 @@ if 'create' in args:
     pod = json.load(sys.stdin)
     if failure != 'lost-ack':
         (state / 'ci-pod').touch()
+    (state / 'ci-created').write_text(pod['metadata']['name'])
     (state / 'ci-agent').write_text(pod['spec']['containers'][0]['command'][-1])
     (state / 'ci-deadline').write_text(str(pod['spec'].get('activeDeadlineSeconds')))
     sys.exit(1 if failure in {'pod-create', 'lost-ack'} else 0)
@@ -47,6 +51,7 @@ if 'attach' in args:
     os.environ['ROLE'] = 'pod'
     os.execv(sys.executable, [sys.executable, '-u', '-c', (state / 'ci-agent').read_text()])
 if 'delete' in args:
+    (state / 'ci-asked').write_text(args[args.index('pod') + 1])
     if failure == 'lost-ack':
         (state / 'ci-pod').touch()
         sys.exit(0)
