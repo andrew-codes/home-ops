@@ -34,8 +34,9 @@ const requireValue = async (
 }
 
 /**
- * The CI network on the UDM, run by the captain from Andrew's MacBook Pro with
- * his own UniFi login.
+ * The CI network on the UDM. Writes are run from Andrew's MacBook Pro with a
+ * personal UniFi login. The read-only modes also run as jobs on firstmate, and
+ * windows-ci:probe runs verify before it probes.
  *
  *   yarn nx run unifi:ci-probe    read-only: whether the VLAN is free, the new node's port
  *   yarn nx run unifi:ci-plan     read-only: what would change

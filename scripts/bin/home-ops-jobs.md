@@ -436,7 +436,7 @@ normalization keeps only the key type and data, followed by a newline; comments 
 checksum. A missing or different key stops the job before it reads 1Password. The verification job needs no handoffs.
 A separate Windows setup follows; these Mac jobs create no Windows account or authorized key.
 
-The receipt holds the job, the revision, whether the job changes anything, its `--input`, the stage,
+The receipt holds the job, the revision, whether the job changes anything, its `--input` (`accepted` in its place for `windows-ci:probe`, whose input is addresses), the stage,
 the `FIELD` (`item/field`, or a kept value's variable), `TOOL` or `FILE` that stopped it, if one did, and the exit status. It is an unsigned log written by the same user, not proof against tampering;
 Infinitary records the approval and use separately.
 

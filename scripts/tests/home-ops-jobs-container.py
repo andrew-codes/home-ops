@@ -615,6 +615,10 @@ class WindowsCiJobs:
                 text = (FIXTURE / "out/receipt").read_text()
                 self.assertEqual([line for line in text.splitlines() if line.startswith("NOTE=")],
                                  ["NOTE=" + line for line in kept])
+                # HOO-1506, "Print no address": the probe's input is the addresses the CI network admits.
+                self.assertIn("INPUT=accepted", text.splitlines())
+                for address in ("192.0.2.10", "192.0.2.11"):
+                    self.assertNotIn(address, text)
 
     def test_requested_the_router_mac_job_prints_the_address_and_no_other(self):
         code, receipt = self.run_job("windows-ci:router-mac", "--output", str(FIXTURE / "out/output"),

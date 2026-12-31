@@ -87,21 +87,21 @@ class FixedList(unittest.TestCase):
             '1.1.1.1': 'not a home address',
             '127.0.0.1': 'not a home address',
         }
-        for name in WINDOWS:
-            for value, words in unusable.items():
-                with self.subTest(name=name, value=value):
-                    with self.assertRaisesRegex(targets.Unproven, words) as refused:
-                        self.build(True, {**VALUES, name: value})
-                    self.assertNotIn('192.0.2', str(refused.exception))
-        for first, second in itertools.combinations(WINDOWS, 2):
-            with self.subTest(first=first, second=second):
-                with self.assertRaisesRegex(targets.Unproven, 'address of another target'):
-                    self.build(True, {**VALUES, second: VALUES[first]})
-        # The storage target is on every list, so no named machine may take its address.
-        for name in WINDOWS:
-            with self.subTest(name=name, taken='storage'):
-                with self.assertRaisesRegex(targets.Unproven, 'address of another target'):
-                    self.build(True, {**VALUES, name: STORAGE['storage_nas_address']})
+        for windows, named in ((False, LINUX), (True, WINDOWS)):
+            for name in named:
+                for value, words in unusable.items():
+                    with self.subTest(windows=windows, name=name, value=value):
+                        with self.assertRaisesRegex(targets.Unproven, words) as refused:
+                            self.build(windows, {**VALUES, name: value})
+                        self.assertNotIn('192.0.2', str(refused.exception))
+                # The storage target is on every list, so no named machine may take its address.
+                with self.subTest(windows=windows, name=name, taken='storage'):
+                    with self.assertRaisesRegex(targets.Unproven, 'address of another target'):
+                        self.build(windows, {**VALUES, name: STORAGE['storage_nas_address']})
+            for first, second in itertools.combinations(named, 2):
+                with self.subTest(windows=windows, first=first, second=second):
+                    with self.assertRaisesRegex(targets.Unproven, 'address of another target'):
+                        self.build(windows, {**VALUES, second: VALUES[first]})
 
     def test_the_next_port_is_tried_when_the_first_is_closed(self):
         found = targets.build(VALUES, STORAGE, False, lambda address, port: (address, port) != ('192.0.2.30', 22))
