@@ -769,9 +769,11 @@ needsAnsible(describe, "docker")("storage guard", () => {
 
   // Source: a guard setting that cannot be used fails only the guard's line,
   // and root reads nothing outside the pools for it.
-  it.each(["", "/etc/guard"])(
+  it.each(["", "/etc/guard", "/mnt/tank/out/guard"])(
     "fails storage-verify on the guard alone when the script's directory is '%s'",
     (directory) => {
+      // Under a pool by name only: the link leads to /etc.
+      must("ln -sfn /etc /mnt/tank/out")
       const result = playbook(
         "storage-verify.yml",
         "",
@@ -789,6 +791,19 @@ needsAnsible(describe, "docker")("storage guard", () => {
     },
     120_000,
   )
+
+  // Source: the script's directory is on a pool dataset, wherever links lead.
+  it("writes nothing when a link takes the script's directory off the pools", () => {
+    must("ln -sfn /etc /mnt/tank/out")
+
+    const result = deploy("/mnt/tank/out/guard")
+
+    expect(result.status).not.toBe(0)
+    expect(result.output).toContain("script unreadable")
+    expect(writes()).toEqual([])
+    expect(run("test -e /etc/guard").status).not.toBe(0)
+    must("rm /mnt/tank/out")
+  }, 120_000)
 
   it("fails storage-verify when only the table is gone", () => {
     dropTable()
