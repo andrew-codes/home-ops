@@ -26,15 +26,18 @@ export const layOutArchive = (
   version: string,
 ) => execFileSync(standIn, ["archive", file, signer, app, version])
 
-/** The deploy's variables that name a place on the Mac, for the stand-in Mac in `root`, and the tests' own version. */
+/** The deploy's variables that name a place on the Mac, for the stand-in Mac in `root`, and the tests' own versions. */
 export const unrealToolsVars = (root: string) => ({
   xcode_version: "27.3",
+  pillow_version: "13.0.0",
+  numpy_version: "2.5.5",
   admin_home: `${root}/home`,
   epic_launcher_app: `${root}/Applications/Epic Games Launcher.app`,
   xcode_app: `${root}/Applications/Xcode.app`,
   command_line_tools: `${root}/CommandLineTools`,
   command_line_tools_marker: `${root}/tmp/command-line-tools-marker`,
   devtools_homebrew: `${root}/bin/brew`,
+  unreal_python_folder: `${root}/home/.local/share/mac-mini/python`,
 })
 
 export type Mac = { root: string; xip?: string }
@@ -99,6 +102,7 @@ export const deployUnrealTools = (
       JSON.stringify({
         ...unrealToolsVars("{{ mac }}"),
         mac_mini_part: "unreal-tools",
+        devtools_runtimes: { python3: "{{ mac }}/devtools/python3" },
         admin_username: "andrew",
         metal_download_minutes: minutes,
         ansible_connection: "local",

@@ -90,9 +90,12 @@ suite("the Mac mini deploy-part target", () => {
     const unrealTasks = [
       "Read which Xcode is there",
       "Look for the Epic Games Launcher",
+      "Look for the Python environment",
       "Look for this version of Xcode",
-      "Require the Xcode archive outside the apps this deploy removes",
+      "Require the Xcode archive outside the folders this deploy removes",
       "Install the Epic Games Launcher",
+      "Make the Python environment",
+      "Install Pillow and NumPy",
       "Look for the command line tools",
       "Require the command line tools",
       "Look for the Xcode archive",

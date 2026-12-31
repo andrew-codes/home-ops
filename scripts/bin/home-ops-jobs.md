@@ -488,7 +488,8 @@ saved public key. Its receipt says whether crew signing was `already in place`, 
 The receipt of `mac-mini:deploy-unreal-tools` says in `NOTE=` lines what the job found and did. `Before - ` and
 `After - ` give the version of Xcode, the number of its folder and whose tools are selected. The number changes when
 another copy takes Xcode's place. `Changed - ` lists the steps that changed something, or `nothing`. When the job
-stops, `Stopped at - ` names the step. The job downloads Xcode's Metal toolchain from Apple when that is missing.
+stops, `Stopped at - ` names the step. The job downloads Xcode's Metal toolchain from Apple, and Pillow and NumPy from
+PyPI, when they are missing.
 [The Mac mini README](../../apps/mac-mini/README.md#tools-for-unreal-engine) says what it installs and when it reads
 the `.xip`.
 

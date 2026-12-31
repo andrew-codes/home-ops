@@ -13,7 +13,11 @@
 #     lists while its app is gone or has no program, [epic-moved] or [epic-foreign] an app of that name in the account's
 #     own Applications folder that Epic or another developer signed, [epic-trashed] one in the account's Trash,
 #     [finder-info] metadata of Finder on the moved app, and [no-command-line-tools] or, with a clang that runs and a
-#     python3 that does not, [broken-python]
+#     python3 that does not, [broken-python]. [python] is the finished Python environment, made by the real venv. Others
+#     are what a deploy or devtools left there: [python-empty] a folder, [python-bare] no packages, [python-half] one of
+#     them, [python-older] another version of one, [python-unloadable] a Pillow whose compiled part does not load,
+#     [python-gone] a link to a Python that is no longer there, [python-replaced] packages for another Python
+#   wheels <folder> <Pillow's version> <NumPy's version>        the two packages as pip downloads them, with no content
 #   archive <file> <apple|developer|unsigned> <app> <version>                           an .xip archive
 set -u
 S="${UNREAL_TOOLS_STAND_IN:-}"
@@ -40,13 +44,40 @@ make_command_line_tools() { # <root of the Mac>
   ln -sf "$self" "$1/CommandLineTools/usr/bin/clang"
   ln -sf "$self" "$1/CommandLineTools/usr/bin/python3"
 }
+make_wheel() { # <folder> <distribution> <version> <package> [module]
+  local work
+  work="$(mktemp -d)"
+  mkdir -p "$1" "$work/$4" "$work/$2-$3.dist-info"
+  echo "__version__ = '$3'" > "$work/$4/__init__.py"
+  [ -z "${5:-}" ] || touch "$work/$4/$5.py"
+  printf 'Metadata-Version: 2.1\nName: %s\nVersion: %s\n' "$2" "$3" > "$work/$2-$3.dist-info/METADATA"
+  printf 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n' > "$work/$2-$3.dist-info/WHEEL"
+  touch "$work/$2-$3.dist-info/RECORD"
+  python3 -m zipfile -c "$1/$2-$3-py3-none-any.whl" "$work"/*
+  rm -r "$work"
+}
+make_wheels() { # <folder> <Pillow's version> <NumPy's version>
+  make_wheel "$1" pillow "$2" PIL Image
+  make_wheel "$1" numpy "$3" numpy
+}
+make_python() { # <root of the Mac>
+  local environment="$1/home/.local/share/mac-mini/python" wheel
+  "$1/devtools/python3" -m venv --without-pip "$environment"
+  for wheel in "$1/packages"/{pillow-13.0.0,numpy-2.5.5}-*.whl; do
+    python3 -m zipfile -e "$wheel" "$environment"/lib/python3.*/site-packages
+  done
+}
 value_of() { sed -n "/<key>$2<\/key>/{n;s/^<string>\(.*\)<\/string>\$/\1/p;}" "$1/Contents/Info.plist"; }
 version_of() { value_of "$1" CFBundleShortVersionString; }
 
 if [ "$name $1" = "unreal-tools-stand-in.sh setup" ]; then
   root="$2"
   shift 2
-  mkdir -p "$root/state" "$root/bin" "$root/home/Library/Caches" "$root/tmp" "$root/Applications"
+  mkdir -p "$root/state" "$root/bin" "$root/home/Library/Caches" "$root/tmp" "$root/Applications" "$root/devtools"
+  ln -s "$(command -v python3)" "$root/devtools/python3"
+  make_wheels "$root/packages" 13.0.0 2.5.5
+  # Newer ones, which pip takes when a deploy does not name its versions.
+  make_wheels "$root/packages" 13.0.1 2.6.0
   make_command_line_tools "$root"
   ln -s "$root/Applications" "$root/state/applications"
   echo "$root/CommandLineTools" > "$root/state/selected"
@@ -58,10 +89,13 @@ if [ "$name $1" = "unreal-tools-stand-in.sh setup" ]; then
   cat > "$root/python3" <<PYTHON
 #!/bin/bash
 export UNREAL_TOOLS_STAND_IN="$root/state" TMPDIR="$root/tmp" PATH="$root/bin:\$PATH"
+# pip finds the packages here instead of on PyPI.
+export PIP_NO_INDEX=1 PIP_FIND_LINKS="$root/packages"
 xcrun python3 && exec $(command -v python3) "\$@"
 PYTHON
   chmod 755 "$root/python3"
   version=
+  python="$root/home/.local/share/mac-mini/python"
   for word in "$@"; do
     case "$word" in
       xcode=*) version="${word#xcode=}"; make_app "$root/Applications/Xcode.app" "$version" ;;
@@ -75,12 +109,27 @@ PYTHON
       epic-foreign) make_launcher "$root/home/Applications/Epic Games Launcher.app" OTHERTEAM1 ;;
       epic-trashed) make_launcher "$root/home/.Trash/Epic Games Launcher.app"; touch "$root/state/cask" ;;
       finder-info) touch "$root/home/Applications/Epic Games Launcher.app/finder-info" ;;
+      python-empty) mkdir -p "$python" ;;
+      python | python-*)
+        make_python "$root"
+        case "$word" in
+          python-bare) rm -r "$python"/lib/python3.*/site-packages/* ;;
+          python-half) rm -r "$python"/lib/python3.*/site-packages/numpy* ;;
+          python-older) echo "__version__ = '2.5.4'" > "$(echo "$python"/lib/python3.*/site-packages)/numpy/__init__.py" ;;
+          python-unloadable) echo "raise ImportError" > "$(echo "$python"/lib/python3.*/site-packages)/PIL/Image.py" ;;
+          python-gone) ln -sfn "$root/gone" "$python/bin/python3" ;;
+          python-replaced) mv "$python"/lib/python3.* "$python/lib/python3.0" ;;
+        esac ;;
       no-command-line-tools) rm -r "$root/CommandLineTools" ;;
       # Apple's python3 is a link to a framework beside it.
       broken-python) ln -sf ../../Library/gone "$root/CommandLineTools/usr/bin/python3" ;;
       *) exit 64 ;;
     esac
   done
+  exit 0
+fi
+if [ "$name $1" = "unreal-tools-stand-in.sh wheels" ]; then
+  make_wheels "$2" "$3" "$4"
   exit 0
 fi
 if [ "$name $1" = "unreal-tools-stand-in.sh archive" ]; then
