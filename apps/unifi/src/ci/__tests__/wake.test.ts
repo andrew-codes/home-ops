@@ -10,6 +10,12 @@ import {
 
 import { connectOnce, nodeReach } from "../wake"
 
+// Jest's fake timers do not reach node:timers/promises, so its timer is put on
+// the global one, which they do.
+jest.mock("node:timers/promises", () => ({
+  setTimeout: (ms: number) => new Promise((resolve) => setTimeout(resolve, ms)),
+}))
+
 const listen = async () => {
   let connections = 0
   const server = createServer(() => {
@@ -73,21 +79,47 @@ test("goes to port 22 and gives up on a node that never answers", async () => {
   })
 }, 4_000)
 
-// The reach the job itself is given, not a stand-in's.
-test("the job connects to the node's port 22 and waits between reads", async () => {
-  await watched(async (_opened, asked) => {
-    await nodeReach.connect("127.0.0.1")
+// A failed expectation must not leave fake timers or the spy to later tests.
+afterEach(() => {
+  jest.useRealTimers()
+  jest.restoreAllMocks()
+})
 
-    expect(JSON.stringify(asked)).toContain('"port":22,')
-    expect(JSON.stringify(asked)).toContain('"host":"127.0.0.1"')
+// The next two drive the reach the job itself is given, not a stand-in's.
+test("the job's connect makes one attempt, at the node's port 22", async () => {
+  const attempts: unknown[] = []
+  // Ends here: a real attempt could reach an SSH server.
+  jest.spyOn(Socket.prototype, "connect").mockImplementation(function (
+    this: Socket,
+    ...args: unknown[]
+  ) {
+    // net.connect hands the socket its normalised [options, listener].
+    attempts.push((args[0] as unknown[])[0])
+    process.nextTick(() => this.emit("error", new Error("ends here")))
+    return this
   })
-  const started = performance.now()
 
-  await nodeReach.pause(200)
+  await nodeReach.connect("192.0.2.7")
 
-  // A timer may fire a millisecond early.
-  expect(performance.now() - started).toBeGreaterThanOrEqual(199)
-}, 6_000)
+  expect(attempts).toEqual([
+    expect.objectContaining({ host: "192.0.2.7", port: 22 }),
+  ])
+})
+
+test("the job's pause lasts as long as asked", async () => {
+  jest.useFakeTimers()
+  let over = false
+  const paused = nodeReach.pause(5_000).then(() => {
+    over = true
+  })
+
+  await jest.advanceTimersByTimeAsync(4_999)
+  expect(over).toBe(false)
+  await jest.advanceTimersByTimeAsync(1)
+  expect(over).toBe(true)
+
+  await paused
+})
 
 test("gives a late lookup no new time", async () => {
   await watched(async (opened) => {
