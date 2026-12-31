@@ -64,7 +64,7 @@
     "@types/node": "^18.19.76",
     "@types/shelljs": "^0.8.15",
     "@typescript-eslint/parser": "8.73.0",
-    "eslint": "^9.8.0",
+    "eslint": "^10.17.0",
     "eslint-config-prettier": "^10.2.0",
     "istanbul": "^0.4.5",
     "istanbul-merge": "^1.1.1",
