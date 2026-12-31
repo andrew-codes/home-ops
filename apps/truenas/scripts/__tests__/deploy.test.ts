@@ -214,16 +214,36 @@ esac
 
   // Source: the NAS deploy of the storage guard is approved for that tag alone,
   // so it may reach nothing else.
-  it("reads only the NAS address and user, and asks Backblaze nothing, for the storage guard alone", async () => {
+  it("reads only the NAS address, user and script directory, and asks Backblaze nothing, for the storage guard alone", async () => {
     const answers = jest.fn(backblaze(stored["truenas/b2-key"], syncBucket))
     const read: string[] = []
 
     await expect(deploy(answers, {}, "storage-guard", read)).rejects.toThrow()
 
-    expect(read).toEqual(["truenas/ip", "truenas/username"])
+    expect(read).toEqual([
+      "truenas/ip",
+      "truenas/username",
+      "truenas/health-dir",
+    ])
     expect(answers).not.toHaveBeenCalled()
     expect(
       fs.readFileSync(path.join(dir, "calls.log"), "utf8").trim().split("\n"),
     ).toEqual(["system.version", "interface.query"])
+  }, 60_000)
+
+  // The guard's play checks health_dir before its first read, so a run that
+  // stops before that read was given the value in 1Password.
+  it("passes truenas/health-dir on to the storage guard's play", async () => {
+    await expect(
+      deploy(
+        backblaze(stored["truenas/b2-key"], syncBucket),
+        { "truenas/health-dir": "not/a/pool/path" },
+        "storage-guard",
+      ),
+    ).rejects.toThrow()
+
+    expect(
+      fs.readFileSync(path.join(dir, "calls.log"), "utf8").trim().split("\n"),
+    ).toEqual(["system.version"])
   }, 60_000)
 })

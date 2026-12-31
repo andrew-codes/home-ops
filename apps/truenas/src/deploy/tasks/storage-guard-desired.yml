@@ -1,7 +1,11 @@
 ---
 # What the storage guard should be, shared by the task that sets it and by
 # storage-verify. Needs truenas_storage_guard_interfaces, the output of
-# interface.query as a list.
+# interface.query as a list, and health_dir, the script's directory.
+#
+# TrueNAS rejects a start-up command over 1024 characters, so the guard's checks
+# are in a script on a pool dataset, beside the health collector. An upgrade
+# keeps a pool dataset and resets the boot pool.
 - name: Name what marks the storage guard as ours
   ansible.builtin.set_fact:
     # The table comment tells the guard's table from another table of the same
@@ -9,16 +13,23 @@
     # unescaped, so one with a line break can show a line that reads as this one.
     truenas_storage_guard_table_marker: home-ops storage-guard
     truenas_storage_guard_entry_comment: "storage-guard: only the storage port reaches the storage address (home-ops apps/truenas)"
+    # The first line tells the guard's script from another file at its path.
+    truenas_storage_guard_script_marker: "# home-ops storage-guard start-up script (apps/truenas)"
+    # What TrueNAS 27.0.1 accepts, in characters: BaseModel's str_max_length for
+    # `command`, and the Field of `comment` (api/v27_0_0/initshutdownscript.py).
+    truenas_storage_guard_command_limit: 1024
+    truenas_storage_guard_comment_limit: 255
     # Reads initshutdownscript.query and prints the commands that concern the
-    # guard: the ones with its name or that act on its table. Exits 0 when there
-    # is none or only ours, 3 when another one is among them, and 1 when the
-    # reply cannot be read, which includes a command without the id, comment and
-    # command it is judged and changed by. The play and the start-up command both
-    # judge by it.
+    # guard: the ones with its name, or whose command or script file acts on its
+    # table or is a script of its.
+    # Exits 0 when there is none or only ours, 3 when another one is among them,
+    # and 1 when the reply cannot be read, which includes a command without the
+    # id, comment and command it is judged and changed by. The play and the
+    # start-up script both judge by it.
     truenas_storage_guard_filter: >-
       import json, sys; a = json.load(sys.stdin); assert isinstance(a, list);
-      assert all(type(e["id"]) is int and isinstance(e["comment"], str) and isinstance(e["command"], (str, type(None))) for e in a);
-      f = [e for e in a if e["comment"].startswith("storage-guard") or "inet storage_guard" in (e["command"] or "")];
+      assert all(type(e["id"]) is int and isinstance(e["comment"], str) and all(isinstance(e[k], (str, type(None))) for k in ("command", "script")) for e in a);
+      f = [e for e in a if e["comment"].startswith("storage-guard") or any(w in (e[k] or "") for k in ("command", "script") for w in ("inet storage_guard", "storage-guard-"))];
       print(json.dumps(f)); sys.exit(3 if [e["comment"] for e in f] not in ([], [sys.argv[1]]) else 0)
 
 - name: Name how the start-up command reads the table
@@ -62,36 +73,88 @@
 # The listing is what `nft -s list table inet storage_guard` prints, line by
 # line, so it is compared with the live table as it is.
 #
-# The command is what TrueNAS runs at start-up, and it checks for itself what the
-# deploy checks, because the NAS may have changed since: it loads nothing over a
-# table that is not ours, beside a start-up command that is not ours, or when the
+# The script is what runs at start-up, and it checks for itself what the deploy
+# checks, because the NAS may have changed since: it loads nothing over a table
+# that is not ours, beside a start-up command that is not ours, or when the
 # storage NIC does not hold the address. The table it read can be replaced before
 # it writes, so it never names that table again: `create` fails when a table
 # appeared, and the delete takes the handle of the table it read, which nft never
 # gives to another one. nft applies the whole batch or none of it.
-- name: Write the start-up command and the listing it should give
+- name: Write the start-up script and the listing it should give
   ansible.builtin.set_fact:
     truenas_storage_guard_listing: >-
       {{ ['table inet storage_guard {', truenas_storage_guard_table_comment, 'chain prerouting {',
           'type filter hook prerouting priority raw; policy accept;']
          + truenas_storage_guard_rules + ['}', '}'] }}
+    truenas_storage_guard_script: |-
+      {{ truenas_storage_guard_script_marker }}
+      # Written by the storage-guard deploy. The start-up command runs it only as written.
+      entries=$(midclt call initshutdownscript.query) || exit 1
+      printf '%s\n' "$entries" | python3 -c {{ truenas_storage_guard_filter | quote }} {{ truenas_storage_guard_entry_comment | quote }} >/dev/null || exit 1
+      tables=$(/usr/sbin/nft list tables) || exit 1
+      old=
+      if echo "$tables" | grep -qx 'table inet storage_guard'; then
+        table=$(/usr/sbin/nft -j list table inet storage_guard) || exit 1
+        handle=$(printf '%s\n' "$table" | python3 -c {{ truenas_storage_guard_handle_filter | quote }} {{ truenas_storage_guard_table_marker | quote }}) || exit 1
+        old="delete table inet handle $handle; "
+      fi
+      ip -o addr show dev {{ truenas_storage_nic }} to {{ truenas_storage_address }}/32 | grep -q . || exit 1
+      /usr/sbin/nft "$old"'create table inet storage_guard { {{ truenas_storage_guard_table_comment }}; chain prerouting { type filter hook prerouting priority raw; policy accept; {{ truenas_storage_guard_rules | join('; ') }}; }; }'
+
+# Written out here, so the newline is a real one: inside a folded expression
+# Ansible keeps '\n' as two characters.
+- name: Write the script file
+  ansible.builtin.set_fact:
+    truenas_storage_guard_script_file: "{{ truenas_storage_guard_script }}\n"
+
+# A link on the way can lead a path under /mnt/<pool>/ off the pools, where root
+# reads and writes nothing for the guard. So the path is resolved once, and only
+# the result is used. -m: the directory need not exist yet.
+- name: Resolve the script's directory
+  ansible.builtin.command:
+    argv: [realpath, -m, --, "{{ health_dir }}"]
+  register: truenas_storage_guard_script_directory
+  become: true
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: health_dir | default('') is match('^/mnt/[^/]+/.+')
+
+# Empty when the setting cannot be used, which reads as unreadable.
+- name: Name the directory of the script
+  ansible.builtin.set_fact:
+    truenas_storage_guard_directory: >-
+      {{ truenas_storage_guard_script_directory.stdout | default('')
+         if truenas_storage_guard_script_directory.stdout | default('') is match('^/mnt/[^/]+/.+')
+         else '' }}
+
+# The script's name carries its hash, so a changed guard is a new file, and the
+# start-up command that is registered keeps its own. No deploy removes a script:
+# one that overlaps another could remove the file the registered command runs.
+# Only the undo in the README removes them.
+- name: Name the start-up script after what it holds
+  ansible.builtin.set_fact:
+    truenas_storage_guard_script_path: >-
+      {{ truenas_storage_guard_directory }}/storage-guard-{{ (truenas_storage_guard_script | hash('sha256'))[:12] }}.sh
+
+# The start-up command reads the script once and runs that text only when it
+# hashes to what the deploy wrote. A script that is missing, changed or on a pool
+# that is not mounted loads nothing. The path in it is resolved, so it reads
+# nothing when a link was put on the way since. $(cat) drops the file's final newline, so
+# the hash is of the script without it.
+- name: Write the start-up command
+  ansible.builtin.set_fact:
+    truenas_storage_guard_check: >-
+      [ "$(realpath -- {{ truenas_storage_guard_script_path | quote }})" =
+      {{ truenas_storage_guard_script_path | quote }} ] &&
+      script=$(cat {{ truenas_storage_guard_script_path | quote }}) &&
+      [ "$(printf '%s' "$script" | sha256sum)" = '{{ truenas_storage_guard_script | hash('sha256') }}  -' ] || exit 1;
+
+- name: Write the start-up entry
+  ansible.builtin.set_fact:
     truenas_storage_guard_entry:
       type: COMMAND
-      command: >-
-        entries=$(midclt call initshutdownscript.query) || exit 1;
-        printf '%s\n' "$entries" | python3 -c {{ truenas_storage_guard_filter | quote }} {{ truenas_storage_guard_entry_comment | quote }}
-        >/dev/null || exit 1;
-        tables=$(/usr/sbin/nft list tables) || exit 1; old=;
-        if echo "$tables" | grep -qx 'table inet storage_guard';
-        then table=$(/usr/sbin/nft -j list table inet storage_guard) || exit 1;
-        handle=$(printf '%s\n' "$table"
-        | python3 -c {{ truenas_storage_guard_handle_filter | quote }} {{ truenas_storage_guard_table_marker | quote }})
-        || exit 1;
-        old="delete table inet handle $handle; "; fi;
-        ip -o addr show dev {{ truenas_storage_nic }} to {{ truenas_storage_address }}/32 | grep -q . || exit 1;
-        /usr/sbin/nft "$old"'create table inet storage_guard { {{ truenas_storage_guard_table_comment }};
-        chain prerouting { type filter hook prerouting priority raw; policy accept;
-        {{ truenas_storage_guard_rules | join('; ') }}; }; }'
+      command: '{{ truenas_storage_guard_check }} sh -c "$script"'
       when: POSTINIT
       enabled: true
       timeout: 10

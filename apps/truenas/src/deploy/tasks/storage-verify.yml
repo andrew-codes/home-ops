@@ -57,11 +57,12 @@
         ok: >-
           {{ truenas_verify_nics | length == 1
              and (truenas_verify_nics[0].aliases | default([]) | map(attribute='address') | list) == [truenas_storage_address] }}
-      - name: "storage guard for {{ truenas_storage_address }}: table loaded and start-up command configured (read: table {{ truenas_storage_guard_table_state }}, command {{ truenas_storage_guard_entry_state }})"
+      - name: "storage guard for {{ truenas_storage_address }}: table loaded and start-up command configured (read: table {{ truenas_storage_guard_table_state }}, script {{ truenas_storage_guard_script_state }}, command {{ truenas_storage_guard_entry_state }})"
         ok: >-
           {{ truenas_storage_guard_holds_address | bool
              and truenas_storage_guard_table_state == 'ours'
              and truenas_storage_guard_table_lines == truenas_storage_guard_listing
+             and truenas_storage_guard_script_state == 'ours'
              and truenas_storage_guard_entry_state == 'ours'
              and truenas_storage_guard_current | combine(truenas_storage_guard_entry) == truenas_storage_guard_current }}
       - name: "{{ truenas_storage_nic }} link is up (needs the cable; link is {{ ((truenas_verify_nics | first | default({})).state | default({})).link_state | default('unknown') }}, {{ ((truenas_verify_nics | first | default({})).state | default({})).active_media_subtype | default('speed unknown') }})"

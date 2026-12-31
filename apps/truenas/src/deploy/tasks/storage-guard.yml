@@ -2,15 +2,19 @@
 # Drops packets for the storage address that arrive on any port but the storage
 # one (and lo). Linux answers for an address on every port, and TrueNAS's iSCSI
 # service listens on every address, so without this the main network reaches the
-# storage address. It owns one nftables table and one start-up command, and
-# touches no other table, interface, portal or target. TrueNAS keeps no
-# firewall rules of its own across a reboot, hence the start-up command.
+# storage address. It owns one nftables table, its scripts and one start-up
+# command, and touches no other table, interface, portal or target. TrueNAS
+# keeps no firewall rules of its own across a reboot, hence the start-up command.
 #
-# Order: nothing is written until the interface, the table and the start-up
-# commands are all read, and a start-up command is set only once the live table
-# lists exactly the rules it loads.
+# Order: nothing is written until the start-up command is known to be short
+# enough and the interface, the table, the script and the start-up commands are
+# all read. A start-up command is set only once the live table lists exactly the
+# rules it loads and the command accepts the installed script.
 #
 # To undo it: see "Storage guard" in the README.
+- name: Check the script's directory setting
+  ansible.builtin.import_tasks: health-dir-check.yml
+
 - name: Read the interfaces
   ansible.builtin.command: midclt call interface.query
   register: truenas_storage_guard_interface_query
@@ -24,24 +28,46 @@
 - name: Build the rules
   ansible.builtin.import_tasks: storage-guard-desired.yml
 
+# TrueNAS refuses a longer one only at registration, when the rules are already
+# live, and the next reboot then drops them.
+- name: Refuse a start-up command that TrueNAS would reject
+  ansible.builtin.assert:
+    that:
+      - truenas_storage_guard_entry.command | length <= truenas_storage_guard_command_limit
+      - truenas_storage_guard_entry.comment | length <= truenas_storage_guard_comment_limit
+    fail_msg: >-
+      The storage guard was not set, and nothing changed: its start-up command is
+      {{ truenas_storage_guard_entry.command | length }} characters and its comment
+      {{ truenas_storage_guard_entry.comment | length }}, and TrueNAS takes at most
+      {{ truenas_storage_guard_command_limit }} and {{ truenas_storage_guard_comment_limit }}.
+      Use a shorter truenas/health-dir.
+    quiet: true
+
 - name: Read the storage guard that is there
   ansible.builtin.import_tasks: storage-guard-state.yml
 
 - name: Refuse when the storage guard's state cannot be read
   ansible.builtin.assert:
-    that: "'unreadable' not in [truenas_storage_guard_table_state, truenas_storage_guard_entry_state]"
+    that: >-
+      'unreadable' not in [truenas_storage_guard_table_state, truenas_storage_guard_script_state,
+      truenas_storage_guard_entry_state]
     fail_msg: >-
       The storage guard was not set, and nothing changed: its state could not be read
-      (table {{ truenas_storage_guard_table_state }}, start-up command {{ truenas_storage_guard_entry_state }}).
+      (table {{ truenas_storage_guard_table_state }}, script {{ truenas_storage_guard_script_state }},
+      start-up command {{ truenas_storage_guard_entry_state }}).
     quiet: true
 
-- name: Refuse when the table or a start-up command is not ours
+- name: Refuse when the table, the script or a start-up command is not ours
   ansible.builtin.assert:
-    that: "'not ours' not in [truenas_storage_guard_table_state, truenas_storage_guard_entry_state]"
+    that: >-
+      'not ours' not in [truenas_storage_guard_table_state, truenas_storage_guard_script_state,
+      truenas_storage_guard_entry_state]
     fail_msg: >-
       The storage guard was not set, and nothing changed: something that is not the guard's uses its name
-      (table {{ truenas_storage_guard_table_state }}, start-up command {{ truenas_storage_guard_entry_state }}).
-      Read `nft list table inet storage_guard` and `midclt call initshutdownscript.query` on the NAS.
+      (table {{ truenas_storage_guard_table_state }}, script {{ truenas_storage_guard_script_state }},
+      start-up command {{ truenas_storage_guard_entry_state }}).
+      Read `nft list table inet storage_guard`, {{ truenas_storage_guard_script_path }} and
+      `midclt call initshutdownscript.query` on the NAS.
     quiet: true
 
 # The rule lets the storage address in on this NIC only, so on a NIC that does
@@ -56,6 +82,21 @@
       {{ truenas_storage_guard_entry_state }}); if the storage port was renamed, undo it (README).{% endif %}
       Set the address first (TRUENAS_STORAGE_NETWORK=apply) or correct vars/storage-network.yml.
     quiet: true
+
+# Root runs the script, so only root may write it or its directory.
+- name: Prepare the script's directory
+  ansible.builtin.import_tasks: health-dir-create.yml
+  vars:
+    truenas_health_directory: "{{ truenas_storage_guard_directory }}"
+
+- name: Install the start-up script
+  ansible.builtin.copy:
+    content: "{{ truenas_storage_guard_script_file }}"
+    dest: "{{ truenas_storage_guard_script_path }}"
+    owner: root
+    group: root
+    mode: "0600"
+  become: true
 
 # Loaded by the command TrueNAS will run at boot, so rules that do not load
 # never become the start-up command.
@@ -73,6 +114,13 @@
   changed_when: false
   failed_when: truenas_storage_guard_loaded.stdout_lines | map('trim') | list != truenas_storage_guard_listing
   when: truenas_storage_guard_load is changed
+
+# When the table already matched, nothing above ran the command.
+- name: Check that the start-up command accepts the installed script
+  ansible.builtin.command:
+    argv: [sh, -c, "{{ truenas_storage_guard_check }}"]
+  become: true
+  changed_when: false
 
 - name: Set the start-up command
   block:
