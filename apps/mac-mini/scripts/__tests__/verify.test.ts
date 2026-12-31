@@ -785,6 +785,7 @@ suite("verify.yml", () => {
       },
       undefined,
       { missing: [] },
+      everyUnrealTool,
     )
     expect(status).not.toBe(0)
     expect(output).toContain(
