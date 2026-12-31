@@ -168,7 +168,7 @@ rclone --b2-version-at "2026-12-25T10:00:00Z" copy \
   "b2:smith-simms-family-truenas/tm-mba-13/<path-in-folder>" ./restore/
 ```
 
-rclone exits 0 and restores nothing when no version is that old or the file was hidden at that time. Check that the file is in `./restore/` and that its SHA-1 is the one in the list.
+rclone exits 0 and restores nothing when no version is that old or the file was hidden at that time. Check that the file is in `./restore/` and that its SHA-1 is the one in the list. The job `truenas:b2-restore` repeats that check: it restores one small Time Machine file from before a newer upload and compares its SHA-1 with the listed one, and it keeps nothing.
 
 The remote `b2` is an rclone B2 remote set up with a read-only key limited to this bucket; the key never goes on the command line. A version past its limit is deleted on Backblaze's next daily run. Until that run it can still be listed and restored, so check for an older version before you give up on it.
 
