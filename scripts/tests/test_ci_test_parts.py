@@ -95,6 +95,116 @@ class PveAssignments(unittest.TestCase):
             parts.pve_parts(self.files, groups)
 
 
+class ScriptsAssignments(unittest.TestCase):
+    """Each listed command and auto-* file runs in exactly one part; a test file no part runs fails."""
+
+    def test_every_assignment_of_up_to_four_commands_to_three_parts(self):
+        places = [chosen for size in range(4) for chosen in itertools.combinations(range(3), size)]
+        cases = 0
+        for count in range(5):
+            commands = [f"./tests/{name}.test.sh" for name in "abcd"[:count]]
+            for chosen, stale in itertools.product(itertools.product(places, repeat=count), (False, True)):
+                assignment = [[command for command, into in zip(commands, chosen) if part in into] for part in range(3)]
+                if stale:
+                    assignment[0].append("./tests/gone.test.sh")
+                with self.subTest(assignment=assignment):
+                    if stale or any(len(into) != 1 for into in chosen):
+                        with self.assertRaises(ValueError):
+                            parts.scripts_parts(commands, [], [], [], assignment, (2, 3))
+                    else:
+                        selected = parts.scripts_parts(commands, [], [], [], assignment, (2, 3))
+                        self.assertCountEqual([command for listed, _ in selected for command in listed], commands)
+                        self.assertEqual([listed for listed, _ in selected], assignment)
+                cases += 1
+        self.assertEqual(cases, sum(8 ** count * 2 for count in range(5)))
+
+    def test_every_set_of_up_to_eight_auto_files_is_dealt_out_once(self):
+        names = [f"tests/auto-{letter}.sh" for letter in "abcdefgh"]
+        for size in range(len(names) + 1):
+            for autos in itertools.combinations(names, size):
+                for auto_parts in ((1,), (2, 3), (1, 2, 3)):
+                    with self.subTest(autos=autos, auto_parts=auto_parts):
+                        selected = parts.scripts_parts([], list(reversed(autos)), list(autos), [], ((), (), ()), auto_parts)
+                        self.assertCountEqual([path for _, dealt in selected for path in dealt], autos)
+                        lengths = [len(selected[number - 1][1]) for number in auto_parts]
+                        self.assertLessEqual(max(lengths) - min(lengths), 1)
+
+    def test_every_set_of_test_files_fails_exactly_when_one_would_not_run(self):
+        commands = ["./tests/listed.test.sh", "python3 -m unittest discover -s tests -p test_named.py", "python3 tests/direct.test.py"]
+        targets = ["node --test ./tests/target.test.mjs"]
+        run = ["tests/listed.test.sh", "tests/test_named.py", "tests/direct.test.py", "tests/target.test.mjs",
+               "tests/auto-new.test.sh", "tests/helper-container.py", "tests/wait.sh"]
+        unrun = ["tests/new.test.sh", "tests/test_new.py", "tests/listed.test.sh.test.py", "tests/nested/listed.test.sh",
+                 "tests/named.py.test.mjs", "tests/direct.test.p"]
+        every = run + unrun
+        for size in range(len(every) + 1):
+            for files in itertools.combinations(every, size):
+                autos = [path for path in files if path.startswith("tests/auto-")]
+                with self.subTest(files=files):
+                    if set(files) & set(unrun):
+                        with self.assertRaisesRegex(ValueError, "no part runs"):
+                            parts.scripts_parts(commands, autos, list(files), targets, (commands,), (1,))
+                    else:
+                        parts.scripts_parts(commands, autos, list(files), targets, (commands,), (1,))
+
+    def test_a_command_listed_twice_fails(self):
+        with self.assertRaisesRegex(ValueError, "more than once"):
+            parts.scripts_parts(["echo a", "echo a"], [], [], [], (("echo a",),), (1,))
+
+    def scripts_copy(self):
+        """The real scripts tests with every test replaced by one that records its own name."""
+        folder = pathlib.Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for path in ("bin/ci-test-parts.py", "tests/run-test-list.py", "tests/scripts-tests.txt", "project.json"):
+            target = folder / "scripts" / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(ROOT / "scripts" / path, target)
+        for source in (ROOT / "scripts/tests").iterdir():
+            target = folder / "scripts/tests" / source.name
+            if source.is_file() and not target.exists():
+                target.write_text('#!/bin/sh\necho "$0" >> "$RAN"\n')
+                target.chmod(0o755)
+        # Stands in for the interpreter of the listed python3 commands.
+        python = folder / "bin/python3"
+        python.parent.mkdir()
+        python.write_text('#!/bin/sh\necho "$*" >> "$RAN"\n')
+        python.chmod(0o755)
+        return folder
+
+    def run_parts(self, folder):
+        env = {**os.environ, "PATH": f"{folder / 'bin'}{os.pathsep}{os.environ['PATH']}", "RAN": str(folder / "ran")}
+        results, ran = [], []
+        for number in range(1, len(parts.SCRIPTS_PARTS) + 1):
+            (folder / "ran").write_text("")
+            results.append(subprocess.run([sys.executable, str(folder / "scripts/bin/ci-test-parts.py"), "scripts", str(number)],
+                                          env=env, capture_output=True, text=True))
+            ran.append((folder / "ran").read_text().splitlines())
+        return results, ran
+
+    def test_the_real_parts_run_every_command_and_auto_file_once_and_take_a_new_auto_file(self):
+        folder = self.scripts_copy()
+        added = folder / "scripts/tests/auto-zz-new.sh"
+        added.write_text('#!/bin/sh\necho "$0" >> "$RAN"\n')
+        added.chmod(0o755)
+        results, ran = self.run_parts(folder)
+        self.assertEqual([result.returncode for result in results], [0, 0, 0], [result.stderr for result in results])
+        listed = (ROOT / "scripts/tests/scripts-tests.txt").read_text().split("\n")
+        listed = [line.removeprefix("python3 ") for line in listed if line and not line.startswith("#")]
+        autos = [f"./tests/{path.name}" for path in (folder / "scripts/tests").glob("auto-*")]
+        self.assertIn("./tests/auto-zz-new.sh", autos)
+        self.assertCountEqual([call for part in ran for call in part], listed + autos)
+
+    def test_a_test_file_in_no_part_fails_every_part_before_any_test_runs(self):
+        for name in ("new.test.sh", "test_new.py"):
+            with self.subTest(name=name):
+                folder = self.scripts_copy()
+                (folder / "scripts/tests" / name).write_text("")
+                results, ran = self.run_parts(folder)
+                for result, calls in zip(results, ran):
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(name, result.stderr)
+                    self.assertEqual(calls, [])
+
+
 class ProjectAssignments(unittest.TestCase):
     def test_pve_parts_keep_the_original_nx_prerequisites_and_other_tests(self):
         import json
@@ -115,6 +225,15 @@ class ProjectAssignments(unittest.TestCase):
         pve_deps = {item["id"] for item in dependencies["pve:test:ci-part-4"]}
         windows_deps = {item["id"] for item in dependencies["windows-dev:test"]}
         self.assertTrue(any(tasks["tasks"][name]["target"]["target"] == "prepare" for name in pve_deps & windows_deps))
+
+    def test_each_scripts_part_keeps_the_prerequisites_of_the_whole_test(self):
+        result = subprocess.run(["yarn", "nx", "show", "project", "scripts", "--json"], cwd=ROOT, check=True, capture_output=True, stdin=subprocess.DEVNULL, text=True, env={**os.environ, "NX_DAEMON": "false"})
+        target = json.loads(result.stdout)["targets"]["test"]
+        self.assertEqual(target["options"]["command"], "python3 tests/run-test-list.py tests/scripts-tests.txt")
+        self.assertTrue({"test/task-graph", "test/type-checked-files"} <= set(target["dependsOn"]))
+        self.assertEqual(target["configurations"], {
+            f"ci-part-{part}": {"command": f"python3 bin/ci-test-parts.py scripts {part}"}
+            for part in range(1, len(parts.SCRIPTS_PARTS) + 1)})
 
     def test_real_nx_test_projects_are_assigned_once(self):
         import json
@@ -172,7 +291,9 @@ else:
         expected += [["yarn", "nx", "run", f"pve:test:ci-part-{i}"] for i in range(1, 4)]
         expected += [["yarn", "nx", "run-many", "--target=test", "--parallel", "--projects=pve,windows-dev", "--configuration=ci-part-4"],
                      ["yarn", "nx", "run", "resource-windows-ci:test"], ["yarn", "nx", "run", "mac-mini:test"],
+                     ["yarn", "nx", "run", "pihole:test"],
                      ["yarn", "nx", "run", "firstmate-vm:test/not-python"]]
+        expected += [["yarn", "nx", "run", f"scripts:test:ci-part-{i}", "--output-style=stream"] for i in range(1, len(parts.SCRIPTS_PARTS) + 1)]
         remaining = calls.copy()
         for call in expected:
             self.assertIn(call, remaining)
@@ -197,5 +318,6 @@ else:
         expected_counts = Counter(test_projects)
         expected_counts["pve"] = 4
         expected_counts["firstmate-vm"] = 5
+        expected_counts["scripts"] = len(parts.SCRIPTS_PARTS)
         self.assertEqual(test_counts, expected_counts)
         self.assertEqual(coverage_counts, Counter(coverage_projects))

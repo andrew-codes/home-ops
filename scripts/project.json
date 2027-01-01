@@ -58,6 +58,11 @@
       "options": {
         "command": "python3 tests/run-test-list.py tests/scripts-tests.txt",
         "cwd": "{projectRoot}"
+      },
+      "configurations": {
+        "ci-part-1": { "command": "python3 bin/ci-test-parts.py scripts 1" },
+        "ci-part-2": { "command": "python3 bin/ci-test-parts.py scripts 2" },
+        "ci-part-3": { "command": "python3 bin/ci-test-parts.py scripts 3" }
       }
     },
     "test/task-graph": {
