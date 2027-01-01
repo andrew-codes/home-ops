@@ -115,8 +115,9 @@ def scripts_parts(commands, autos, files, targets, parts=SCRIPTS_PARTS, auto_par
     stale = set(assigned) - set(commands)
     if missing or stale:
         raise ValueError(f"scripts test assignment differs: unassigned={sorted(missing)}, not listed={sorted(stale)}")
-    # An auto-* file must not appear anywhere in a line, whatever runs it.
-    twice = sorted(set(autos) & {path for command in commands for path in (*words(command), *invoked(command))})
+    # No line may name an auto-* file, by path or by name, whatever the line does with it.
+    named = {word for command in commands for word in words(command)}
+    twice = sorted(path for path in autos if {path, path.removeprefix("tests/")} & named)
     if twice:
         raise ValueError(f"auto-* files run without a list line, remove: {twice}")
     run = {path for command in [*commands, *targets] for path in invoked(command)}
