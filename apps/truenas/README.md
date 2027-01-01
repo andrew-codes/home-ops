@@ -239,6 +239,12 @@ One more unused key, left by a switch run that stopped, is not covered by the li
 
 **Which key each place uses.** The reviewed job `truenas:b2-key-ids` ([`home-ops-b2-key-ids.py`](../../scripts/bin/home-ops-b2-key-ids.py)) prints the last four characters of the key ID of every B2 credential on the NAS, of the backup server's S3 endpoints and of `truenas/b2-key-id`, `velero/key-id` and `terraform-state/key-id`, and which credential each NAS task uses. Anything in those places that is not a key ID is shown as `not a Backblaze key ID`, and no key leaves the NAS or the backup server.
 
+### Counted backups (tried, not used)
+
+TrueNAS's restic backup (`cloud_backup`, `keep_last`) was tried against Backblaze on 1 January 2027. It counts a partial backup like a complete one, so after one partial backup only 3 of the last 4 complete backups stayed. The [3-day limit](#bucket-lifecycle-how-many-versions-are-kept) stays the method.
+
+The trial's backup tasks, credential, Backblaze key and 1Password items were removed on 1 January 2027; the two items are in the 1Password archive. The files the trial stored under `counted/` in the bucket, and the folder `counted-backup-trial-fixture` in the root of the pool, stay.
+
 ### TODO: values to confirm before the first deploy
 
 The author had no SSH access to the NAS. The task names, paths and daily start times came from the `truenas_task_*` health metrics, and the bucket (`smith-simms-family-truenas`) and the folder of the mba-13 task (`tm-mba-13`) from the failed task's error. Check the rest with one read-only call, then correct the vars file:
