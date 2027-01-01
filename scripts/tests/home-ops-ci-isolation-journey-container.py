@@ -218,6 +218,7 @@ def start_sshd(name, address, host_key, forced):
                       "PasswordAuthentication no\nLogLevel VERBOSE\nStrictModes no\nForceCommand %s\n"
                       % (address, key, harness.FIXTURE / (name + "_authorized_keys"), name, forced))
     run("/usr/sbin/sshd", "-f", str(config), "-E", str(harness.FIXTURE / (name + "_sshd.log")))
+    run(str(Path(__file__).with_name("wait-for-sshd.py")), address)
 
 
 FIELD_LINES = """

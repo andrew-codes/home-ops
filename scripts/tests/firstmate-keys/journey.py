@@ -52,6 +52,8 @@ DATASET = 'fast/.truenas_containers/containers/pihole2'
 ROOTFS = '/mnt/.truenas_containers/fast/containers/pihole2'
 HOST_KEY = '/etc/ssh/ssh_host_ed25519_key.pub'
 SSHD_LOG = '/var/log/sshd.log'
+# Every start is followed by a wait: a sign-in right after `sshd` returns can be refused.
+WAIT_FOR_SSHD = '/repo/scripts/tests/wait-for-sshd.py 127.0.0.1'
 
 
 def docker(*words, data=None, check=True):
@@ -150,7 +152,11 @@ def start_sshd(host):
         write(host, '/programdata/ssh/sshd_config', '# no shared file' if host == 'gaming-pc' else match)
         sh(host, 'mkdir -p /users/Public; cp /etc/ssh/ssh_host_ed25519_key.pub /programdata/ssh/; '
                  'printf "export ProgramData=/programdata PUBLIC=/users/Public\\n" > /etc/stand-in-env')
-    sh(host, f'/usr/sbin/sshd -E {SSHD_LOG}')
+    run_sshd(host, f'-E {SSHD_LOG}')
+
+
+def run_sshd(host, options=''):
+    sh(host, f'/usr/sbin/sshd {options} && {WAIT_FOR_SSHD}')
 
 
 def stop_sshd(host):
@@ -472,7 +478,7 @@ def rehearse():
     guests['pve-node-2']['30200']['status'] = 'running'
     del guests['pve-node-2']['30400']['snapshots']
     place_guests(guests)
-    sh('pihole2', '/usr/sbin/sshd')
+    run_sshd('pihole2')
     sh('truenas', 'rm /etc/stand-in/refuse')
     sh('pve-node-2', 'f=/home/andrew/.ssh/authorized_keys; rm $f; mv /tmp/held $f')
     # The first task ends, and another works under the second folder that signs with the crew key.
@@ -594,7 +600,8 @@ def failed_read():
 def rebuild_pihole():
     """A new host key, as a rebuild of the container makes, and no key for firstmate. Returns the host key."""
     sh('pihole2', "kill \"$(cat /run/sshd.pid)\"; rm /etc/ssh/ssh_host_ed25519_key*; "
-                  "ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key; sleep 1; /usr/sbin/sshd; "
+                  "ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key; sleep 1; /usr/sbin/sshd && "
+                  f"{WAIT_FOR_SSHD}; "
                   f"sed -i '/home-ops-firstmate:pihole2$/d' '{ACCOUNTS['pihole2'][0][1]}'")
     return public_key('pihole2', HOST_KEY)
 
@@ -616,7 +623,7 @@ def pihole_unchecked():
     expect("with TrueNAS unreachable, Pi-hole 2 is a failure and nothing is written on it",
            code == 1 and any(line.startswith('FAIL') and 'Pi-hole 2' in line for line in output.splitlines())
            and read('mac', '/tmp/vault.json') == stored and read('pihole2', path) == held, output)
-    sh('truenas', '/usr/sbin/sshd')
+    run_sshd('truenas')
     code, output = set_up()
     expect('once its files can be read, the key is installed', code == 0 and installed('pihole2'), output)
 
@@ -835,7 +842,7 @@ def node_off():
     code, output = set_up()
     expect('with one node off, neither node gets a key',
            code == 0 and not_installed('pve-next') and not_installed('pve-node-2') and 'neither was changed' in output, output)
-    sh('pve-node-2', '/usr/sbin/sshd')
+    run_sshd('pve-node-2')
     code, output = set_up()
     expect('the rerun with both nodes on installs both',
            code == 0 and installed('pve-next') and installed('pve-node-2'), output)
@@ -995,7 +1002,7 @@ def new_host_key(host):
     sh(host, "kill \"$(cat /run/sshd.pid)\"; rm /etc/ssh/ssh_host_ed25519_key*; "
              "ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key; "
              "[ ! -d /programdata/ssh ] || cp /etc/ssh/ssh_host_ed25519_key.pub /programdata/ssh/; "
-             'sleep 1; /usr/sbin/sshd')
+             f'sleep 1; /usr/sbin/sshd && {WAIT_FOR_SSHD}')
     return public_key(host, HOST_KEY)
 
 

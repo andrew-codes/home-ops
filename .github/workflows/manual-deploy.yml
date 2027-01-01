@@ -3,6 +3,11 @@ on:
   repository_dispatch:
     types:
       - manual-deploy
+env:
+  # A fetch under 1 kB/s for two minutes is ended, and actions/checkout then tries again.
+  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+  GIT_HTTP_LOW_SPEED_TIME: "120"
+
 jobs:
   deploy:
     name: Manual Publish
@@ -29,7 +34,10 @@ jobs:
         with:
           node-version: "${{ steps.node_version.outputs.value }}"
       - name: Use Yarn
-        run: corepack enable
+        run: |
+          corepack enable
+          # Yarn itself is downloaded here. One more try after a failed download.
+          corepack install || { sleep 15; corepack install; }
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
       - name: Set up Docker Buildx

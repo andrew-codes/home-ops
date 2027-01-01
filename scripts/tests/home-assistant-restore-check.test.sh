@@ -56,7 +56,7 @@ run() { # <case> <dump> [signal]
   done
   volume="${mounts#volume=}"
   if [ -n "${3:-}" ]; then
-    while kill -0 "$pid" 2>/dev/null && ! docker top "$container" 2>/dev/null | grep -q bin/pg_restore; do sleep 0.2; done
+    while kill -0 "$pid" 2>/dev/null && ! grep -q bin/pg_restore < <(docker top "$container" 2>/dev/null); do sleep 0.2; done
     kill "-$3" "$pid"
     # Far less than the long dump takes to restore, so a check that first finishes its restore is caught here.
     for _ in $(seq 1 60); do kill -0 "$pid" 2>/dev/null || break; sleep 0.5; done

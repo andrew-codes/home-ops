@@ -15,6 +15,7 @@ chmod 700 /root/.ssh
 chmod 600 /root/.ssh/authorized_keys
 /usr/sbin/sshd -f /dev/null -h /fixture/host-key -o PasswordAuthentication=no -o PubkeyAuthentication=yes \
   -o 'Subsystem sftp internal-sftp' -E /fixture/sshd.log
+python3 /source/tests/wait-for-sshd.py 127.0.0.1
 printf '127.0.0.1 %s\n' "$(cut -d' ' -f1,2 /fixture/host-key.pub)" > /root/.ssh/known_hosts
 fingerprint() { ssh-keygen -lf "$1" | cut -d' ' -f2; }
 # The keys the machine let in since the last call.

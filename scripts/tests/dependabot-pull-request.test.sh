@@ -125,8 +125,8 @@ check "test jobs and test steps do not forgive failures" "0" \
   '[.jobs | to_entries[] | select(.key != "verify") | (.value | select(has("continue-on-error"))), (.value.steps[] | select((.name // "") | test("^Run .* tests$")) | select(has("continue-on-error")))] | length' tests_json
 check "all eight Node jobs use the shared test setup" "8" \
   '[.jobs[].steps[] | select(.uses == "./.github/actions/test-node-setup")] | length' tests_json
-check "the shared test setup enables the Docker cache, Node and Yarn" "./.github/actions/docker-hub-cache actions/setup-node@v4 corepack enable yarn" \
-  '[(.runs.steps[] | select(.name == "Use the Docker Hub cache") | .uses), (.runs.steps[] | select(.name == "Use Node.js") | .uses), (.runs.steps[] | select(.name == "Use Yarn") | .run), (.runs.steps[] | select(.name == "Install deps") | .run)] | join(" ")' setup_json
+check "the shared test setup enables the Docker cache, Node and Yarn" "./.github/actions/docker-hub-cache actions/setup-node@v4 corepack enable corepack install || { sleep 15; corepack install; } yarn" \
+  '[(.runs.steps[] | select(.name == "Use the Docker Hub cache") | .uses), (.runs.steps[] | select(.name == "Use Node.js") | .uses), (.runs.steps[] | select(.name == "Use Yarn") | .run | split("\n") | map(select(. != "" and (startswith("#") | not))) | join(" ")), (.runs.steps[] | select(.name == "Install deps") | .run)] | join(" ")' setup_json
 check "the test jobs run on hosted runners" "0" \
   '[.jobs | to_entries[] | select(.value."runs-on" != "ubuntu-latest")] | length' tests_json
 
@@ -149,6 +149,9 @@ check "Compile affected apps stays enabled for every actor" "1" \
 check "Coverage runs after failed tests, except for dependabot[bot]" \
   "always() && github.actor != 'dependabot[bot]',always() && github.actor != 'dependabot[bot]'" \
   '[.jobs.other_1.steps[], .jobs.other_2.steps[] | select(.name == "Coverage") | .if] | join(",")' tests_json
+
+check "a Codecov error does not fail a test job" "true,true" \
+  '[.jobs.other_1.steps[], .jobs.other_2.steps[] | select(.name == "Coverage") | ."continue-on-error"] | join(",")' tests_json
 
 # The package step names images ghcr.io/<GITHUB_USERNAME>/<app>; the actor is not valid there.
 check "the package step names images after the repository owner" \
