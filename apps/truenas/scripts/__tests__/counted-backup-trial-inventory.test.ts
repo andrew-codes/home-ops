@@ -36,7 +36,7 @@ const version = (fileName: string, fileId: string, action = "upload") => ({
   fileId,
   action,
   contentLength: 1,
-  uploadTimestamp: 0,
+  uploadTimestamp: 1798814869319,
 })
 const [indexed, keyFile] = ["a".repeat(64), "b".repeat(64)]
 // A name's versions come newest first.
@@ -233,11 +233,11 @@ describe("the counted backup trial's inventory", () => {
     ])
     // Only a name's newest upload is compared with the opened repository.
     expect(versionRows()).toEqual([
-      ["config", "current", "upload", 0, "nameOnly"],
-      ["config", "=older", "upload", 0, "unproven"],
-      [`index/${indexed}`, "=marker", "hide", 0, "unproven"],
-      [`index/${indexed}`, "=hidden", "upload", 0, "unproven"],
-      [`keys/${keyFile}`, "=key-file", "upload", 0, "unproven"],
+      ["config", "current", "upload", 1798814869319, "nameOnly"],
+      ["config", "=older", "upload", 1798814869319, "unproven"],
+      [`index/${indexed}`, "=marker", "hide", 1798814869319, "unproven"],
+      [`index/${indexed}`, "=hidden", "upload", 1798814869319, "unproven"],
+      [`keys/${keyFile}`, "=key-file", "upload", 1798814869319, "unproven"],
     ])
     expect(found.failedNightVersions).toMatchObject({
       count: 5,
@@ -343,7 +343,7 @@ describe("the counted backup trial's inventory", () => {
       `data/00/${hash(0)}`,
       hash(500).slice(0, 70),
       "upload",
-      0,
+      1798814869319,
       "nameOnly",
     ])
   })
