@@ -1,9 +1,10 @@
 """Reads what the counted backup trial of 1 January 2027 may have left on the NAS.
 
 Run by scripts/counted-backup-trial-inventory.ts over SSH, as the admin user, with
-the trial's {"keyId", "key", "password"} as JSON on standard input. It changes
-nothing, prints one JSON document and no secret. Of a command that fails it says
-only which and its exit status, since what that command says can quote a secret.
+the trial's {"keyId", "key", "password", "openRepository"} as JSON on standard
+input. It changes nothing and prints one JSON document of IDs, times, numbers and
+yes or no answers: a task's scripts, a cron job's command or a credential's name
+can hold a secret. Of a command that fails it says only which and its exit status.
 """
 
 import json
@@ -19,6 +20,12 @@ CREDENTIAL = "Backblaze B2 counted backups"
 FIXTURE = "/mnt/tank/counted-backup-trial-fixture"
 TASKS = ("Counted backup trial - gaming-pc", "Counted backup trial - failed attempt")
 CRON = "Remove the counted backup trial folder"
+
+
+EXPECTED = {
+    TASKS[0]: ("counted/gaming-pc-trial", "/mnt/tank/backups/windows/gaming-pc"),
+    TASKS[1]: (REPOSITORY, FIXTURE),
+}
 
 
 class Failed(Exception):
@@ -43,6 +50,19 @@ def key_of(credential):
     return provider.get("access_key_id") or provider.get("account")
 
 
+def as_written(path, name, found):
+    """Whether the file holds what the trial wrote. Only a file that could be the
+    trial's own is opened: None for any other."""
+    number = re.fullmatch(r"file-([012])\.txt", name)
+    if not number or not stat.S_ISREG(found.st_mode):
+        return None
+    expected = f"failed attempt trial, file {number[1]}\n".encode()
+    if found.st_uid != os.geteuid() or found.st_nlink != 1 or found.st_size != len(expected):
+        return None
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+        return handle.read(len(expected) + 1) == expected
+
+
 def fixture():
     if not os.path.lexists(FIXTURE):
         return None
@@ -51,18 +71,12 @@ def fixture():
     for name in sorted(os.listdir(FIXTURE)) if stat.S_ISDIR(folder.st_mode) else []:
         path = f"{FIXTURE}/{name}"
         found = os.lstat(path)
-        content = None
-        if stat.S_ISREG(found.st_mode) and found.st_size < 100:
-            with open(path, "rb") as handle:
-                content = handle.read()
-        number = re.fullmatch(r"file-([012])\.txt", name)
         files.append(
             {
-                "name": name,
+                "trialName": name if re.fullmatch(r"file-[012]\.txt", name) else None,
                 "ownedByMe": found.st_uid == os.geteuid(),
                 "links": found.st_nlink,
-                "asWritten": bool(number)
-                and content == f"failed attempt trial, file {number[1]}\n".encode(),
+                "asWritten": as_written(path, name, found),
             }
         )
     return {
@@ -72,13 +86,20 @@ def fixture():
     }
 
 
-def repository(credential, settings):
+def hex_id(value):
+    if not (isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)):
+        raise Failed("restic named something that is not an ID")
+    return value
+
+
+def repository(holders, settings):
     """What restic, with the trial's password, finds in the failed night's repository."""
-    if not (credential and settings["password"]):
-        return {"opened": False, "why": "no credential with the trial's key, or no saved password"}
-    endpoint = (credential["provider"].get("endpoint") or "").rstrip("/")
+    if not (settings["openRepository"] and settings["password"] and len(holders) == 1):
+        return {"opened": False}
+    provider = holders[0]["provider"]
+    endpoint = (provider.get("endpoint") or "").rstrip("/")
     if not re.fullmatch(r"https://s3\.[a-z0-9-]+\.backblazeb2\.com", endpoint):
-        return {"opened": False, "why": "the credential's endpoint is not Backblaze's"}
+        return {"opened": False}
     env = {
         **os.environ,
         "AWS_ACCESS_KEY_ID": settings["keyId"],
@@ -92,69 +113,97 @@ def repository(credential, settings):
         return output(["restic", "--no-lock", "--no-cache", "-r", target, *args], env=env)
 
     restic("cat", "config")
-    indexes = restic("list", "index").split()
-    packs = [p["id"] for i in indexes for p in json.loads(restic("cat", "index", i))["packs"]]
+    indexes = [hex_id(i) for i in restic("list", "index").split()]
+    packs = [hex_id(p["id"]) for i in indexes for p in json.loads(restic("cat", "index", i))["packs"]]
     snapshots = json.loads(restic("snapshots", "--json"))
     return {
         "opened": True,
-        "snapshots": [{k: s.get(k) for k in ("id", "time", "paths", "hostname")} for s in snapshots],
-        # Only what the password authenticates: its config, its indexes, the
-        # packs they name and its snapshots. A file of any other name is not shown.
+        "snapshots": [
+            {
+                "id": hex_id(s["id"]),
+                "time": s["time"] if re.fullmatch(r"[0-9T:.+Z-]{1,40}", s["time"]) else None,
+                "ofTheFixture": s.get("paths") == [FIXTURE],
+            }
+            for s in snapshots
+        ],
+        # The names that the password vouches for: the config, the indexes, the
+        # packs they name and the snapshots.
         "files": ["config"]
         + [f"index/{i}" for i in indexes]
         + [f"data/{p[:2]}/{p}" for p in packs]
-        + [f"snapshots/{s['id']}" for s in snapshots],
+        + [f"snapshots/{hex_id(s['id'])}" for s in snapshots],
+    }
+
+
+def task(found):
+    """A trial task as yes, no and numbers, beside what the trial made it with."""
+    folder, path = EXPECTED[found["description"]]
+    attributes = found.get("attributes") or {}
+    return {
+        "id": int(found["id"]),
+        "trialName": found["description"],
+        "credential": int(found["credentials"]["id"]),
+        "asMade": {
+            "bucket": attributes.get("bucket") == BUCKET,
+            "folder": (attributes.get("folder") or "").strip("/") == folder,
+            "path": found.get("path") == path,
+            "disabled": found.get("enabled") is False,
+            "snapshot": found.get("snapshot") is (path != FIXTURE),
+            "keepLast4": found.get("keep_last") == 4,
+            **{
+                f"no_{name}": not found.get(name)
+                for name in ("pre_script", "post_script", "args", "include", "exclude", "cache_path", "absolute_paths")
+            },
+        },
     }
 
 
 def inventory(settings):
+    key_id = settings["keyId"]
     credentials = query("cloudsync.credentials.query")
     backups = query("cloud_backup.query")
     syncs = query("cloudsync.query")
-    ours = [
-        c
-        for c in credentials
-        if c["name"] == CREDENTIAL or (settings["keyId"] and key_of(c) == settings["keyId"])
-    ]
+
+    def holds_key(credential):
+        return bool(key_id) and key_of(credential) == key_id
+
+    ours = [c for c in credentials if c["name"] == CREDENTIAL or holds_key(c)]
     ids = {c["id"] for c in ours}
-    holder = next((c for c in ours if settings["keyId"] and key_of(c) == settings["keyId"]), None)
-    task_fields = (
-        "id", "description", "path", "enabled", "snapshot", "keep_last", "pre_script",
-        "post_script", "args", "include", "exclude", "cache_path", "absolute_paths", "attributes",
-    )  # fmt: skip
+    holders = [
+        c for c in ours if c["name"] == CREDENTIAL and c["provider"].get("type") == "S3" and holds_key(c)
+    ]
     return {
-        "tasks": [
-            {**{k: t.get(k) for k in task_fields}, "credential": t["credentials"]["id"]}
-            for t in backups
-            if t["description"] in TASKS
-        ],
+        "tasks": [task(t) for t in backups if t["description"] in TASKS],
         "credentials": [
             {
-                "id": c["id"],
-                "name": c["name"],
-                "type": c["provider"].get("type"),
-                "holdsTrialKey": bool(settings["keyId"]) and key_of(c) == settings["keyId"],
+                "id": int(c["id"]),
+                "trialName": c["name"] == CREDENTIAL,
+                "s3": c["provider"].get("type") == "S3",
+                "holdsTrialKey": holds_key(c),
             }
             for c in ours
         ],
         "usersOfThoseCredentials": [
-            t["description"] for t in backups + syncs if t["credentials"]["id"] in ids
+            {"kind": kind, "id": int(t["id"]), "trialTask": kind == "backup" and t["description"] in TASKS}
+            for kind, found in (("backup", backups), ("sync", syncs))
+            for t in found
+            if t["credentials"]["id"] in ids
         ],
         "cloudSyncs": [
-            {
-                "id": s["id"],
-                "description": s["description"],
-                "enabled": s["enabled"],
-                "credential": s["credentials"]["id"],
-            }
+            {"id": int(s["id"]), "enabled": s["enabled"] is True, "credential": int(s["credentials"]["id"])}
             for s in syncs
         ],
         "cronJobs": [
-            {k: j.get(k) for k in ("id", "command", "user", "enabled")}
+            {
+                "id": int(j["id"]),
+                "removesTheFixture": j.get("command") == f"rmdir {FIXTURE}",
+                "asRoot": j.get("user") == "root",
+                "enabled": j.get("enabled") is True,
+            }
             for j in query("cronjob.query", [["description", "=", CRON]])
         ],
         "fixture": fixture(),
-        "repository": repository(holder, settings),
+        "repository": repository(holders, settings),
     }
 
 

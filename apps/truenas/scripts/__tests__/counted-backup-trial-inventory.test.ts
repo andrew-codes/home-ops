@@ -16,9 +16,34 @@ const keyId = "004aaaaaaaaaaaa0000000016"
 const secrets = ["secret-admin", "secret-key", "secret-restic"]
 const night = "counted/failed-attempt-trial"
 
+const version = (fileName: string, fileId: string, action = "upload") => ({
+  fileName,
+  fileId,
+  action,
+  contentLength: 1,
+  uploadTimestamp: 0,
+})
+// A name's versions come newest first.
+const listed = [
+  version(`${night}/config`, "current"),
+  version(`${night}/config`, "older"),
+  version(`${night}/index/a`, "marker", "hide"),
+  version(`${night}/index/a`, "hidden"),
+  version(`${night}/notes.txt`, "notes"),
+  version("counted/other/config", "other-folder"),
+]
+const trialKey = {
+  keyName,
+  applicationKeyId: keyId,
+  namePrefix: "counted/",
+  bucketIds: ["b"],
+}
+
 /** `broken` names the outside call that fails, by its number. */
 const world = (broken = 0) => {
   const calls: string[] = []
+  const w = { keys: [trialKey], files: listed, opened: true, sent: {} as any }
+  const argsOfOp: string[][] = []
   let count = 0
   const call = (what: string) => {
     calls.push(what)
@@ -43,20 +68,9 @@ const world = (broken = 0) => {
           buckets: [{ bucketId: "b", lifecycleRules: ["three days"] }],
         },
         b2_list_keys: {
-          keys: [
-            { keyName, applicationKeyId: keyId, bucketIds: ["b"] },
-            { keyName: "another", applicationKeyId: "other" },
-          ],
+          keys: [...w.keys, { keyName: "another", applicationKeyId: "other" }],
         },
-        b2_list_file_versions: {
-          files: ["config", "notes.txt"].map((file) => ({
-            fileName: `${night}/${file}`,
-            fileId: file,
-            action: "upload",
-            contentLength: 1,
-            uploadTimestamp: 0,
-          })),
-        },
+        b2_list_file_versions: { files: w.files },
       }
       if (!(name in answers)) throw new Error(`unexpected ${name}`)
       return new Response(
@@ -67,6 +81,7 @@ const world = (broken = 0) => {
     run: (command, args) => {
       const verb = `${command} ${args[0]} ${args[1]}`
       const failed = call(verb)
+      if (command === "op") argsOfOp.push(args)
       const answers: Record<string, unknown> = {
         "op account get": { id: "the-account" },
         "op vault get": { id: "the-vault" },
@@ -97,16 +112,22 @@ const world = (broken = 0) => {
         stderr: failed ? secrets.join() : "",
       }
     },
-    nas: () => {
+    nas: (_args, input) => {
+      w.sent = JSON.parse(input)
       const failed = call("nas")
       // A run that ignored the status would take this for the answer.
       return {
         status: failed ? 1 : 0,
-        stdout: JSON.stringify({ repository: { files: ["config"] } }),
+        stdout: JSON.stringify({
+          repository: { opened: w.opened, files: ["config", "index/a"] },
+        }),
+        stderr: failed
+          ? `${secrets.join()}\nStopped on the NAS: midclt call x exited 1\n`
+          : "",
       }
     },
   }
-  return { calls, ports }
+  return { calls, ports, w, argsOfOp }
 }
 
 const configurationApi = { get: async () => "ssh-ed25519 AAAA" } as any
@@ -121,25 +142,64 @@ describe("the counted backup trial's inventory", () => {
     run(configurationApi, undefined, undefined, ports)
 
   it("prints what ties each thing to the trial, and no secret", async () => {
-    const { ports } = world()
+    const { ports, w, argsOfOp } = world()
     await inventory(ports)
 
+    expect(w.sent.openRepository).toBe(true)
+    for (const args of argsOfOp.slice(1)) {
+      expect(args.join(" ")).toContain("--account the-account")
+    }
+    for (const args of argsOfOp.filter((a) => a[0] === "item")) {
+      expect(args.join(" ")).toContain("--vault the-vault")
+    }
     const found = JSON.parse(info.mock.calls[0][0])
     expect(found.onePassword.items.map((i: any) => i.id)).toEqual(["a"])
     expect(found.backblaze.keys).toEqual([
       expect.objectContaining({ isSavedId: true, onlyThisBucket: true }),
     ])
     expect(
-      found.backblaze.versions.map((v: any) => [v.id, v.heldByRepository]),
+      found.backblaze.versions.map((v: any) => [
+        v.id,
+        v.currentNameInRepository,
+      ]),
     ).toEqual([
-      ["config", true],
-      ["notes.txt", false],
+      ["current", true],
+      ["older", null],
+      ["marker", null],
+      ["hidden", null],
+      ["notes", false],
+      ["other-folder", false],
     ])
     const said = info.mock.calls.join()
     for (const secret of [...secrets, keyId]) {
       expect(said).not.toContain(secret)
     }
     expect(info).toHaveBeenLastCalledWith("NOTHING WAS CHANGED.")
+  })
+
+  it("does not open a repository for another key or of more than the trial wrote", async () => {
+    const cases: ((w: any) => void)[] = [
+      (w) => (w.keys = []),
+      (w) => (w.keys = [{ ...trialKey, namePrefix: "" }]),
+      (w) => (w.keys = [{ ...trialKey, bucketIds: ["another"] }]),
+      (w) => (w.keys = [trialKey, { ...trialKey, applicationKeyId: "004b" }]),
+      (w) => (w.files = [{ ...listed[0], contentLength: 20_000_000 }]),
+      (w) => (w.files = Array(201).fill(listed[0])),
+    ]
+    for (const change of cases) {
+      const { ports, w } = world()
+      change(w)
+      w.opened = false
+      info.mockClear()
+
+      await inventory(ports)
+
+      expect(w.sent.openRepository).toBe(false)
+      const { versions } = JSON.parse(info.mock.calls[0][0]).backblaze
+      expect(versions.map((v: any) => v.currentNameInRepository)).toEqual(
+        versions.map(() => null),
+      )
+    }
   })
 
   // Bounded check: every outside call of a run, failing in turn.

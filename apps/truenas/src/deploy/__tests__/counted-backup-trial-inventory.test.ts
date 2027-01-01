@@ -18,7 +18,12 @@ afterAll(() => {
 })
 
 const keyId = "004aaaaaaaaaaaa0000000016"
-const settings = { keyId, key: "secret-key", password: "secret-restic" }
+const settings = {
+  keyId,
+  key: "secret-key",
+  password: "secret-restic",
+  openRepository: true,
+}
 const pack = "ab".repeat(32)
 const index = "cd".repeat(32)
 const snapshot = "ef".repeat(32)
@@ -55,7 +60,7 @@ elif args == ["list", "index"]:
 elif args[:2] == ["cat", "index"]:
     print(json.dumps({"packs": [{"id": "${pack}"}]}))
 elif args == ["snapshots", "--json"]:
-    print(json.dumps([{"id": "${snapshot}", "paths": ["/mnt/tank/fixture"]}]))
+    print(json.dumps([{"id": "${snapshot}", "time": "2027-01-01T14:45:00Z", "paths": ["secret-path"], "hostname": "secret-host"}]))
 else:
     sys.exit(2)
 `
@@ -71,7 +76,16 @@ const nas = () => {
     path.join(fixture, "file-0.txt"),
     "failed attempt trial, file 0\n",
   )
-  fs.writeFileSync(path.join(fixture, "notes.txt"), "someone else's\n")
+  // Named as the trial's and linked elsewhere, and a file it never wrote: neither
+  // may be opened.
+  fs.writeFileSync(
+    path.join(dir, "elsewhere"),
+    "failed attempt trial, file 1\n",
+  )
+  fs.linkSync(path.join(dir, "elsewhere"), path.join(fixture, "file-1.txt"))
+  fs.writeFileSync(path.join(fixture, "secret-notes.txt"), "someone else's\n")
+  fs.chmodSync(path.join(fixture, "secret-notes.txt"), 0)
+  fs.chmodSync(path.join(fixture, "file-1.txt"), 0)
   const s3 = {
     type: "S3",
     access_key_id: keyId,
@@ -82,9 +96,19 @@ const nas = () => {
     path.join(dir, "state.json"),
     JSON.stringify({
       "cloudsync.credentials.query": [
+        // Listed first, and not the one to open the repository with.
+        {
+          id: 8,
+          name: "Backblaze B2 counted backups",
+          provider: { ...s3, access_key_id: "another", endpoint: "secret-url" },
+        },
         { id: 9, name: "Backblaze B2 counted backups", provider: s3 },
         // The same key, saved a second time and used by a live sync.
-        { id: 4, name: "Copy", provider: { type: "B2", account: keyId } },
+        {
+          id: 4,
+          name: "secret-name",
+          provider: { type: "B2", account: keyId },
+        },
         { id: 5, name: "Other", provider: { type: "B2", account: "x" } },
       ],
       "cloud_backup.query": [
@@ -92,19 +116,21 @@ const nas = () => {
           id: 1,
           description: "Counted backup trial - failed attempt",
           password: "secret-restic",
-          args: "--x",
+          args: "--x secret-arg",
+          pre_script: "secret-script",
+          attributes: { bucket: "secret-bucket" },
           credentials: { id: 9, provider: s3 },
         },
       ],
       "cloudsync.query": [
         {
           id: 3,
-          description: "gaming-pc",
+          description: "secret-sync",
           enabled: true,
           credentials: { id: 4, provider: s3 },
         },
       ],
-      "cronjob.query": [],
+      "cronjob.query": [{ id: 2, command: "curl secret-token", user: "root" }],
     }),
   )
   const moved = path.join(dir, "inventory.py")
@@ -114,9 +140,9 @@ const nas = () => {
       .readFileSync(script, "utf8")
       .replace("/mnt/tank/counted-backup-trial-fixture", fixture),
   )
-  const run = (broken = "") =>
+  const run = (broken = "", over = {}) =>
     spawnSync("python3", [moved], {
-      input: JSON.stringify(settings),
+      input: JSON.stringify({ ...settings, ...over }),
       encoding: "utf8",
       env: {
         ...process.env,
@@ -138,16 +164,26 @@ describe("the inventory of the counted backup trial on the NAS", () => {
     expect(done.stdout).not.toContain("secret")
     const found = JSON.parse(done.stdout)
     expect(found.tasks).toEqual([
-      expect.objectContaining({ id: 1, args: "--x", credential: 9 }),
+      expect.objectContaining({ id: 1, credential: 9 }),
     ])
-    expect(found.credentials.map((c: any) => c.id)).toEqual([9, 4])
+    expect(found.tasks[0].asMade).toMatchObject({
+      no_args: false,
+      no_pre_script: false,
+      no_post_script: true,
+    })
+    expect(found.credentials.map((c: any) => c.id)).toEqual([8, 9, 4])
     expect(found.usersOfThoseCredentials).toEqual([
-      "Counted backup trial - failed attempt",
-      "gaming-pc",
+      { kind: "backup", id: 1, trialTask: true },
+      { kind: "sync", id: 3, trialTask: false },
     ])
+    expect(found.cronJobs).toEqual([
+      { id: 2, removesTheFixture: false, asRoot: true, enabled: false },
+    ])
+    // file-0, the linked file-1 and the foreign one.
     expect(found.fixture.files.map((f: any) => f.asWritten)).toEqual([
       true,
-      false,
+      null,
+      null,
     ])
     expect(found.repository.files).toEqual([
       "config",
@@ -158,6 +194,14 @@ describe("the inventory of the counted backup trial on the NAS", () => {
     expect(
       calls().filter((c) => c.startsWith("midclt") && !c.endsWith(".query")),
     ).toEqual([])
+  })
+
+  it("opens no repository unless told to, and reads none of it", () => {
+    const { run, calls } = nas()
+    const done = run("", { openRepository: false })
+
+    expect(JSON.parse(done.stdout).repository).toEqual({ opened: false })
+    expect(calls().filter((c) => c.startsWith("restic"))).toEqual([])
   })
 
   it("says only which command failed, and nothing it printed", () => {

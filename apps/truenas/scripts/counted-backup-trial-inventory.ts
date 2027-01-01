@@ -28,8 +28,14 @@ import {
 
 const adminItem = "backblaze-master-key"
 const bucket = "smith-simms-family-truenas"
-// The vault the trial saved its items in, and the key's name it printed.
+// The vaults of the trial's items and of the master key, and the key's name the
+// trial printed.
 const vault = "home-ops"
+const adminVault = "Private"
+const repositoryFolder = "counted/failed-attempt-trial"
+// Far more than the trial wrote. A repository over it is not downloaded.
+const mostFiles = 200
+const mostBytes = 10_000_000
 const keyName = "smith-simms-truenas-counted-2cb8798c"
 const itemTitle = "truenas-counted-backups"
 const itemTitles = [itemTitle, `${itemTitle} request ${keyName}`]
@@ -45,12 +51,12 @@ const script = path.join(
 type InventoryPorts = {
   fetch: typeof fetch
   run: Run
-  /** ssh to the NAS; returns what it printed. */
+  /** ssh to the NAS; returns what it printed, none of which is shown as it is. */
   nas: (
     args: string[],
     input: string,
     env: Record<string, string>,
-  ) => { status: number | null; stdout: string }
+  ) => { status: number | null; stdout: string; stderr: string }
 }
 
 const ports: InventoryPorts = {
@@ -61,10 +67,14 @@ const ports: InventoryPorts = {
       input,
       env: { ...process.env, ...env },
       encoding: "utf8",
-      stdio: ["pipe", "pipe", "inherit"],
+      stdio: "pipe",
       maxBuffer: 10_000_000,
     })
-    return { status: done.status, stdout: done.stdout ?? "" }
+    return {
+      status: done.status,
+      stdout: done.stdout ?? "",
+      stderr: done.stderr ?? "",
+    }
   },
 }
 
@@ -82,26 +92,38 @@ const run = async (
       "1Password",
       must(read.run, what, "op", [...args, "--format", "json"]),
     )
-  const item = (id: string, more: string[] = []) =>
-    op(`Reading an item`, ["item", "get", id, ...more, "--cache=false"])
   const withPorts = { ...realPorts, ...read }
 
-  const account = op("Reading the account", ["account", "get"]).id
-  const vaultId = op("Reading the vault", ["vault", "get", vault]).id
-  const items: any[] = op("Listing the vault", [
+  // Every later call names this account and these vaults.
+  const account: string = op("Reading the account", ["account", "get"]).id
+  const inAccount = (what: string, args: string[]) =>
+    op(what, [...args, "--account", account])
+  const vaultId = (name: string): string =>
+    inAccount(`Reading the vault ${name}`, ["vault", "get", name]).id
+  const trialVault = vaultId(vault)
+  const masterVault = vaultId(adminVault)
+  const item = (id: string, from: string): any[] =>
+    inAccount("Reading an item", [
+      "item",
+      "get",
+      id,
+      "--vault",
+      from,
+      "--cache=false",
+    ]).fields
+  const items: any[] = inAccount("Listing the vault", [
     "item",
     "list",
     "--vault",
-    vault,
+    trialVault,
   ]).filter((i: any) => itemTitles.includes(i.title))
   const saved = items.filter((i) => i.title === itemTitle)
-  const fields: any[] =
-    saved.length === 1 ? item(saved[0].id, ["--vault", vault]).fields : []
+  const fields = saved.length === 1 ? item(saved[0].id, trialVault) : []
   const field = (from: any[], label: string): string =>
     from.find((f: any) => f.label === label)?.value ?? ""
   const keyId = field(fields, "s3-key-id")
 
-  const adminFields = item(adminItem).fields
+  const adminFields = item(adminItem, masterVault)
   const admin = await authorize(withPorts, {
     id: field(adminFields, "key-id"),
     key: field(adminFields, "password"),
@@ -145,6 +167,23 @@ const run = async (
       : {}
   } while (nextFile.startFileName)
 
+  // The repository is opened only with the one key that is shown to be the
+  // trial's, and only when it is about as small as the trial left it.
+  const isTrialKey = (k: any): boolean =>
+    k.applicationKeyId === keyId &&
+    k.keyName === keyName &&
+    k.namePrefix === "counted/" &&
+    k.bucketIds?.length === 1 &&
+    k.bucketIds[0] === bucketId
+  const repository = files.filter((f) =>
+    f.fileName.startsWith(`${repositoryFolder}/`),
+  )
+  const openRepository =
+    keys.length === 1 &&
+    isTrialKey(keys[0]) &&
+    repository.length <= mostFiles &&
+    repository.reduce((sum, f) => sum + f.contentLength, 0) <= mostBytes
+
   const user = await configurationApi.get("truenas/username")
   const { host, env, login } = await nasLogin(
     read,
@@ -169,6 +208,7 @@ const run = async (
             keyId,
             key: field(fields, "s3-key"),
             password: field(fields, "restic-password"),
+            openRepository,
           }),
           env,
         ),
@@ -176,18 +216,36 @@ const run = async (
     ),
   )
   if (done.status !== 0) {
-    throw new Error(`The NAS part exited ${done.status}.`)
+    // Only the script's own line, which names a command and its exit status.
+    const why = /^Stopped on the NAS: [\w .-]+$/m.exec(done.stderr)?.[0] ?? ""
+    throw new Error(`The NAS part exited ${done.status}. ${why}`.trim())
   }
   const nas = parsed("The NAS", done.stdout)
-  // The files the trial's restic repository holds, by the name each has in it.
-  const held: string[] = nas.repository.files ?? []
+  // A match of names says nothing of who wrote a version: the repository was
+  // read as it is now, so only a name's newest upload is compared with it.
+  const opened: boolean = nas.repository.opened
+  const names = new Set<string>(
+    (nas.repository.files ?? []).map((f: string) => `${repositoryFolder}/${f}`),
+  )
+  // Backblaze lists a name's versions newest first.
+  const newest = new Map<string, any>()
+  for (const f of files) {
+    if (f.action !== "start" && !newest.has(f.fileName)) {
+      newest.set(f.fileName, f)
+    }
+  }
+  const currentNameInRepository = (f: any): boolean | null =>
+    opened && newest.get(f.fileName) === f && f.action === "upload"
+      ? names.has(f.fileName)
+      : null
 
   logger.info(
     JSON.stringify(
       {
         onePassword: {
           account,
-          vaultId,
+          trialVault,
+          masterVault,
           items: items.map((i) => ({
             id: i.id,
             title: i.title,
@@ -200,11 +258,11 @@ const run = async (
         backblaze: {
           lifecycleRules,
           keys: keys.map((k) => ({
-            name: k.keyName,
+            isTrialName: k.keyName === keyName,
             id: ending(k.applicationKeyId),
             isSavedId: k.applicationKeyId === keyId,
             capabilities: k.capabilities,
-            namePrefix: k.namePrefix,
+            limitedToCounted: k.namePrefix === "counted/",
             onlyThisBucket:
               k.bucketIds?.length === 1 && k.bucketIds[0] === bucketId,
           })),
@@ -214,7 +272,7 @@ const run = async (
             action: f.action,
             bytes: f.contentLength,
             uploaded: new Date(f.uploadTimestamp).toISOString(),
-            heldByRepository: held.some((h) => f.fileName.endsWith(`/${h}`)),
+            currentNameInRepository: currentNameInRepository(f),
           })),
         },
         nas,
