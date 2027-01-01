@@ -51,6 +51,8 @@ check "the pull request workflow runs its tests through tests.yml" "./.github/wo
   '.jobs.tests.uses // "missing"'
 check "main runs its tests through tests.yml" "./.github/workflows/tests.yml" \
   '.jobs.test.uses // "missing"' main_json
+check "both new main checkouts limit stalled fetches" "true" \
+  '[.jobs.decide.steps[], .jobs.coverage.steps[] | select(.uses == "actions/checkout@v4") | ."timeout-minutes" == 10 and .env.GIT_HTTP_LOW_SPEED_LIMIT == "1000" and .env.GIT_HTTP_LOW_SPEED_TIME == "120"] == [true,true]' main_json
 check "deploy-all runs its tests through tests.yml" "./.github/workflows/tests.yml" \
   '.jobs.test.uses // "missing"' all_json
 # The explicit condition lets publishing run after a reused test was skipped, but only if the gate passed.

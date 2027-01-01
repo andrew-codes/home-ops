@@ -19,6 +19,10 @@ jobs:
       run_id: ${{ steps.decide.outputs.run_id }}
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           fetch-depth: 2
           ref: ${{ github.sha }}
@@ -60,6 +64,10 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           ref: ${{ github.sha }}
       - uses: actions/download-artifact@v4
