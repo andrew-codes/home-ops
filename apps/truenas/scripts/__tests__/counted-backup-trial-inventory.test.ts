@@ -12,6 +12,18 @@ jest.mock("@ha/ssh-public-keys", () => ({
     use({ ownConnectionArgs: ["-o", "ControlPath=none"], sshArgs: [] }),
 }))
 
+const packs = jest.fn()
+jest.mock("node:zlib", () => {
+  const zlib = jest.requireActual("node:zlib")
+  return {
+    ...zlib,
+    brotliCompressSync: (data: string) => {
+      packs()
+      return zlib.brotliCompressSync(data)
+    },
+  }
+})
+
 import run, { type InventoryPorts } from "../counted-backup-trial-inventory"
 
 const keyName = "smith-simms-truenas-counted-2cb8798c"
@@ -174,6 +186,24 @@ const versionRows = (): string[][] =>
     ).toString(),
   )
 
+// What Nx printed after the command's last line when it was run by hand, with the
+// connection address made up.
+const nxTrailer = `
+
+
+ NX   Successfully ran target counted-backup-trial-inventory for project truenas and 1 task it depends on
+
+
+  Run duration:      48.0s
+  Cache:             0/2 hit (0%)
+  Critical path:     48.0s (2 tasks)
+  Recoverable time:  <1ms
+
+  Recommendations:
+    - Drastically reduce your run duration by sharing a cache across your team and CI → https://cloud.nx.app/connect/XXXXXXXXXX.
+    - Speed up or split the longest tasks on the critical path:
+        truenas:counted-backup-trial-inventory    47.7s`.split("\n")
+
 const configurationApi = { get: async () => "ssh-ed25519 AAAA" } as any
 
 describe("the counted backup trial's inventory", () => {
@@ -203,11 +233,11 @@ describe("the counted backup trial's inventory", () => {
     ])
     // Only a name's newest upload is compared with the opened repository.
     expect(versionRows()).toEqual([
-      ["config", "current", "upload", "named"],
-      ["config", "=older", "upload", "unproven"],
-      [`index/${indexed}`, "=marker", "hide", "unproven"],
-      [`index/${indexed}`, "=hidden", "upload", "unproven"],
-      [`keys/${keyFile}`, "=key-file", "upload", "unproven"],
+      ["config", "current", "upload", 0, "nameOnly"],
+      ["config", "=older", "upload", 0, "unproven"],
+      [`index/${indexed}`, "=marker", "hide", 0, "unproven"],
+      [`index/${indexed}`, "=hidden", "upload", 0, "unproven"],
+      [`keys/${keyFile}`, "=key-file", "upload", 0, "unproven"],
     ])
     expect(found.failedNightVersions).toMatchObject({
       count: 5,
@@ -250,7 +280,7 @@ describe("the counted backup trial's inventory", () => {
       await inventory(ports)
 
       expect(w.sent.openRepository).toBe(false)
-      expect(versionRows().map((row) => row[3])).not.toContain("named")
+      expect(versionRows().map((row) => row[4])).not.toContain("nameOnly")
       expect(printed().snapshots.unproven).toBe("the repository was not opened")
     }
   })
@@ -260,9 +290,9 @@ describe("the counted backup trial's inventory", () => {
     const many = (of: any) => Array(40).fill(of)
     const hash = (i: number) =>
       createHash("sha256").update(String(i)).digest("hex")
-    w.names = Array.from({ length: 200 }, (_, i) => `data/00/${hash(i)}`)
+    w.names = Array.from({ length: 450 }, (_, i) => `data/00/${hash(i)}`)
     w.files = w.names.map((n, i) =>
-      version(`${night}/${n}`, `4_zb_${hash(i + 200).slice(0, 70)}`),
+      version(`${night}/${n}`, `4_zb_${hash(i + 500).slice(0, 70)}`),
     )
     const asMade = Object.fromEntries(
       Array.from({ length: 13 }, (_, i) => [`setting_${i}`, false]),
@@ -286,7 +316,11 @@ describe("the counted backup trial's inventory", () => {
     })
     w.rules = many({ fileNamePrefix: "", daysFromHidingToDeleting: 3 })
 
+    packs.mockClear()
     await inventory(ports)
+
+    // At most one packing for each of the 200 rows ever tried, and two more.
+    expect(packs.mock.calls.length).toBeLessThanOrEqual(202)
 
     // What the terminal step keeps: the last 200 lines, then 16,000 characters.
     const output = [
@@ -294,25 +328,55 @@ describe("the counted backup trial's inventory", () => {
         .join("\n")
         .split("\n")
         .map((line) => `truenas: info: ${line}`),
-      ...Array(30).fill(
-        "  Nx's closing lines, as long as the longest of them.",
-      ),
+      ...nxTrailer,
     ]
     const kept = output.slice(-200).join("\n").slice(-16_000)
     expect(kept).toContain("INVENTORY START: 9 sections follow.")
     expect(kept).toContain("INVENTORY END: 9 sections.")
-    const { failedNightVersions: night200, tasks } = printed()
+    const { failedNightVersions: night450, tasks } = printed()
     expect(tasks.unproven).toBe("38 not shown")
-    expect(night200.count).toBe(200)
-    expect(night200.shown).toBeGreaterThan(60)
-    expect(night200.unproven).toBe(`${200 - night200.shown} not shown`)
-    expect(versionRows()).toHaveLength(night200.shown)
+    expect(night450.count).toBe(450)
+    expect(night450.shown).toBeGreaterThan(60)
+    expect(night450.unproven).toBe(`${450 - night450.shown} not shown`)
+    expect(versionRows()).toHaveLength(night450.shown)
     expect(versionRows()[0]).toEqual([
       `data/00/${hash(0)}`,
-      hash(200).slice(0, 70),
+      hash(500).slice(0, 70),
       "upload",
-      "named",
+      0,
+      "nameOnly",
     ])
+  })
+
+  it("says whether the rules are the three-day policy, and stops if too long", async () => {
+    const rule = {
+      fileNamePrefix: "",
+      daysFromHidingToDeleting: 3,
+      daysFromUploadingToHiding: null,
+    }
+    const cases: [object[], boolean][] = [
+      [[rule], true],
+      [[{ ...rule, daysFromHidingToDeleting: 30 }], false],
+      [[{ ...rule, daysFromUploadingToHiding: 1 }], false],
+      [[{ ...rule, fileNamePrefix: "counted/" }], false],
+      [[rule, { ...rule, fileNamePrefix: "counted/" }], false],
+    ]
+    for (const [rules, isTheThreeDayRule] of cases) {
+      const { ports, w } = world()
+      w.rules = rules
+      info.mockClear()
+
+      await inventory(ports)
+
+      expect(printed().lifecycleRules).toMatchObject({ isTheThreeDayRule })
+    }
+
+    const { ports, w } = world()
+    w.keys = [{ ...trialKey, capabilities: ["x".repeat(13_000)] }]
+    w.files = []
+    info.mockClear()
+    await expect(inventory(ports)).rejects.toThrow("too long to be kept")
+    expect(info).not.toHaveBeenCalled()
   })
 
   it("names the NAS command that failed and shows nothing it wrote", async () => {

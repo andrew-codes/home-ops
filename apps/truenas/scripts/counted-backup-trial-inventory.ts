@@ -40,6 +40,8 @@ const mostBytes = 10_000_000
 // Of a long terminal output only the last 200 lines and 16,000 characters are
 // kept. This leaves room for each line's prefix and for Nx's closing lines.
 const mostPrinted = 13_000
+// More rows than fit are never packed.
+const mostRows = 200
 // The names restic gives its files. Any other name is counted, never printed.
 const resticName =
   /^(config|(keys|index|snapshots|locks)\/[0-9a-f]{64}|data\/[0-9a-f]{2}\/[0-9a-f]{64})$/
@@ -267,7 +269,7 @@ const run = async (
     ...new Set(nas.cloudSyncs.map((s: any) => s.credential)),
   ]
   // The failed night's versions under restic's names, those the opened repository
-  // names first. Only their newest upload is shown to be the trial's.
+  // names first. A name says nothing of who wrote a version.
   const inFolder = files.filter((f) =>
     f.fileName.startsWith(`${repositoryFolder}/`),
   )
@@ -287,7 +289,8 @@ const run = async (
         ? f.fileId.slice(idPrefix.length)
         : `=${f.fileId}`,
       f.action,
-      currentNameInRepository(f) === true ? "named" : "unproven",
+      f.uploadTimestamp,
+      currentNameInRepository(f) === true ? "nameOnly" : "unproven",
     ])
   const sections: [string, unknown][] = [
     [
@@ -338,23 +341,30 @@ const run = async (
         elsewhere: files.filter(
           (f) =>
             !f.fileName.startsWith("counted/gaming-pc-trial/") &&
-            !inFolder.includes(f),
+            !f.fileName.startsWith(`${repositoryFolder}/`),
         ).length,
         otherNamesInTheFailedNight: inFolder.length - rows.length,
         unproven: "none of these was compared with a repository",
       },
     ],
+    // The documented policy is one rule: every file, hidden versions deleted
+    // after 3 days and nothing hidden by age. Rules are not shown.
     [
       "lifecycleRules",
-      list(
-        lifecycleRules.map((r: any) => ({
-          ofCounted: r.fileNamePrefix === "counted/",
-          ofEverything: r.fileNamePrefix === "",
-          daysFromHidingToDeleting: r.daysFromHidingToDeleting,
-          daysFromUploadingToHiding: r.daysFromUploadingToHiding,
-        })),
-        3,
-      ),
+      (() => {
+        const threeDays =
+          lifecycleRules.length === 1 &&
+          lifecycleRules[0].fileNamePrefix === "" &&
+          lifecycleRules[0].daysFromHidingToDeleting === 3 &&
+          (lifecycleRules[0].daysFromUploadingToHiding ?? null) === null
+        return {
+          count: lifecycleRules.length,
+          isTheThreeDayRule: threeDays,
+          ...(!threeDays && {
+            unproven: "the rules differ from the documented policy",
+          }),
+        }
+      })(),
     ],
     [
       "keys",
@@ -399,7 +409,8 @@ const run = async (
         count: rows.length,
         shown,
         idPrefix,
-        columns: ["name", "id", "action", "match"],
+        columns: ["name", "id", "action", "uploadedMs", "match"],
+        ownership: "unproven: a matching name does not say who wrote a version",
         ...(shown < rows.length && {
           unproven: `${rows.length - shown} not shown`,
         }),
@@ -410,8 +421,11 @@ const run = async (
       })}`,
       `INVENTORY END: ${count} sections.`,
     ].join("\n")
-  let shown = rows.length
+  let shown = Math.min(rows.length, mostRows)
   while (shown > 0 && printed(shown).length > mostPrinted) shown--
+  if (printed(shown).length > mostPrinted) {
+    throw new Error("The result is too long to be kept, even with no rows.")
+  }
   logger.info(printed(shown))
   logger.info("NOTHING WAS CHANGED.")
 }
