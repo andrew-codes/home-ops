@@ -3,6 +3,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import { withHostKeyPin } from "@ha/ssh-public-keys"
 import { spawnSync } from "node:child_process"
+import { createHash } from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 
@@ -37,6 +38,9 @@ const repositoryFolder = "counted/failed-attempt-trial"
 const mostFiles = 200
 const mostBytes = 10_000_000
 const keyName = "smith-simms-truenas-counted-2cb8798c"
+// The names restic gives its files; any other under counted/ is printed.
+const resticName =
+  /^counted\/[a-z-]+-trial\/(config|(keys|index|snapshots|locks)\/[0-9a-f]{64}|data\/[0-9a-f]{2}\/[0-9a-f]{64})$/
 // The NAS script's exit status for the command that failed. Nothing it or ssh
 // wrote is shown, since either can quote a secret.
 const nasSteps: Record<number, string> = {
@@ -245,47 +249,86 @@ const run = async (
       ? names.has(f.fileName)
       : null
 
-  logger.info(
-    JSON.stringify(
-      {
-        onePassword: {
-          account,
-          trialVault,
-          masterVault,
-          items: items.map((i) => ({
-            id: i.id,
-            title: i.title,
-            version: i.version,
-            created: i.created_at,
-            updated: i.updated_at,
-          })),
-          savedKeyId: keyId ? ending(keyId) : null,
-        },
-        backblaze: {
-          lifecycleRules,
-          keys: keys.map((k) => ({
-            isTrialName: k.keyName === keyName,
-            id: ending(k.applicationKeyId),
-            isSavedId: k.applicationKeyId === keyId,
-            capabilities: k.capabilities,
-            limitedToCounted: k.namePrefix === "counted/",
-            onlyThisBucket:
-              k.bucketIds?.length === 1 && k.bucketIds[0] === bucketId,
-          })),
-          versions: files.map((f) => ({
-            name: f.fileName,
-            id: f.fileId,
-            action: f.action,
-            bytes: f.contentLength,
-            uploaded: new Date(f.uploadTimestamp).toISOString(),
-            currentNameInRepository: currentNameInRepository(f),
-          })),
-        },
-        nas,
+  // Only the end of a long output is kept, so each part is one line, the versions
+  // are summed up and what 1Password holds comes last.
+  const groups: Record<
+    string,
+    { versions: number; bytes: number; inRepository: number; not: number }
+  > = {}
+  for (const f of files) {
+    const kind = f.fileName.split("/").slice(1, 3).join("/")
+    const group = (groups[`${kind} ${f.action}`] ??= {
+      versions: 0,
+      bytes: 0,
+      inRepository: 0,
+      not: 0,
+    })
+    group.versions++
+    group.bytes += f.contentLength
+    const current = currentNameInRepository(f)
+    if (current === true) group.inRepository++
+    if (current === false) group.not++
+  }
+  const uploads = files.map((f) => f.uploadTimestamp).sort((a, b) => a - b)
+  const at = (time?: number) =>
+    time === undefined ? null : new Date(time).toISOString()
+  const report = {
+    // Its names and snapshots are counted: the first run showed them.
+    nas: {
+      ...nas,
+      repository: {
+        opened,
+        snapshots: nas.repository.snapshots?.length,
+        files: nas.repository.files?.length,
       },
-      null,
-      2,
-    ),
+    },
+    versions: {
+      count: files.length,
+      // The same versions give the same digest, so a later removal can tell that
+      // it is looking at exactly these.
+      digest: createHash("sha256")
+        .update(
+          files
+            .map((f) => `${f.fileName}\n${f.fileId}\n${f.action}\n`)
+            .sort()
+            .join(""),
+        )
+        .digest("hex"),
+      firstUpload: at(uploads[0]),
+      lastUpload: at(uploads.at(-1)),
+      otherNames: files
+        .map((f) => f.fileName)
+        .filter((name) => !resticName.test(name))
+        .slice(0, 5),
+    },
+    ...groups,
+    lifecycleRules,
+    keys: keys.map((k) => ({
+      isTrialName: k.keyName === keyName,
+      id: ending(k.applicationKeyId),
+      isSavedId: k.applicationKeyId === keyId,
+      capabilities: k.capabilities.join(" "),
+      limitedToCounted: k.namePrefix === "counted/",
+      onlyThisBucket: k.bucketIds?.length === 1 && k.bucketIds[0] === bucketId,
+    })),
+    onePassword: {
+      account,
+      trialVault,
+      masterVault,
+      items: items.map((i) => ({
+        id: i.id,
+        title: i.title,
+        version: i.version,
+        created: i.created_at,
+        updated: i.updated_at,
+      })),
+      savedKeyId: keyId ? ending(keyId) : null,
+    },
+  }
+  logger.info(
+    Object.entries(report)
+      .map(([name, value]) => `${name}: ${JSON.stringify(value)}`)
+      .join("\n"),
   )
   logger.info("NOTHING WAS CHANGED.")
 }

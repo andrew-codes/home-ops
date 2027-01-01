@@ -1,5 +1,7 @@
 // Source: the choice to verify ownership first and remove only confirmed leftovers
 // of the counted backup trial.
+import { createHash } from "node:crypto"
+
 const info = jest.fn()
 jest.mock("@ha/logger", () => ({ logger: { info } }))
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
@@ -35,6 +37,7 @@ const listed = [
 const trialKey = {
   keyName,
   applicationKeyId: keyId,
+  capabilities: ["listFiles", "deleteFiles"],
   namePrefix: "counted/",
   bucketIds: ["b"],
 }
@@ -133,6 +136,26 @@ const world = (broken = 0) => {
   return { calls, ports, w, argsOfOp }
 }
 
+/** The printed lines, each read back by its name. */
+const printed = (): Record<string, any> =>
+  Object.fromEntries(
+    String(info.mock.calls[0][0])
+      .split("\n")
+      .map((line) => {
+        const colon = line.indexOf(": ")
+        return [line.slice(0, colon), JSON.parse(line.slice(colon + 2))]
+      }),
+  )
+const digest = (files: typeof listed) =>
+  createHash("sha256")
+    .update(
+      files
+        .map((f) => `${f.fileName}\n${f.fileId}\n${f.action}\n`)
+        .sort()
+        .join(""),
+    )
+    .digest("hex")
+
 const configurationApi = { get: async () => "ssh-ed25519 AAAA" } as any
 
 describe("the counted backup trial's inventory", () => {
@@ -155,24 +178,32 @@ describe("the counted backup trial's inventory", () => {
     for (const args of argsOfOp.filter((a) => a[0] === "item")) {
       expect(args.join(" ")).toContain("--vault the-vault")
     }
-    const found = JSON.parse(info.mock.calls[0][0])
+    const found = printed()
     expect(found.onePassword.items.map((i: any) => i.id)).toEqual(["a"])
-    expect(found.backblaze.keys).toEqual([
+    expect(found.keys).toEqual([
       expect.objectContaining({ isSavedId: true, onlyThisBucket: true }),
     ])
-    expect(
-      found.backblaze.versions.map((v: any) => [
-        v.id,
-        v.currentNameInRepository,
-      ]),
-    ).toEqual([
-      ["current", true],
-      ["older", null],
-      ["marker", null],
-      ["hidden", null],
-      ["notes", false],
-      ["other-folder", false],
-    ])
+    // Only a name's newest upload is compared with the opened repository.
+    expect(found["failed-attempt-trial/config upload"]).toMatchObject({
+      versions: 2,
+      inRepository: 1,
+      not: 0,
+    })
+    expect(found["failed-attempt-trial/index upload"]).toMatchObject({
+      inRepository: 0,
+      not: 0,
+    })
+    expect(found["failed-attempt-trial/notes.txt upload"]).toMatchObject({
+      not: 1,
+    })
+    expect(found["other/config upload"]).toMatchObject({ not: 1 })
+    expect(found.versions.count).toBe(listed.length)
+    expect(found.versions.digest).toBe(digest(listed))
+    expect(found.versions.otherNames).toContain(`${night}/notes.txt`)
+    // The run that keeps only the end of the output still has all of it.
+    expect(String(info.mock.calls[0][0]).split("\n").at(-1)).toMatch(
+      /^onePassword: /,
+    )
     const said = info.mock.calls.join()
     for (const secret of [...secrets, keyId]) {
       expect(said).not.toContain(secret)
@@ -198,10 +229,10 @@ describe("the counted backup trial's inventory", () => {
       await inventory(ports)
 
       expect(w.sent.openRepository).toBe(false)
-      const { versions } = JSON.parse(info.mock.calls[0][0]).backblaze
-      expect(versions.map((v: any) => v.currentNameInRepository)).toEqual(
-        versions.map(() => null),
-      )
+      const compared = Object.values(printed()).filter((v) => "not" in v)
+      for (const group of compared) {
+        expect(group).toMatchObject({ inRepository: 0, not: 0 })
+      }
     }
   })
 
