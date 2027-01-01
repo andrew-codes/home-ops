@@ -3,7 +3,7 @@ import type { Configuration } from "@ha/configuration-workspace"
 import { logger } from "@ha/logger"
 import { withHostKeyPin } from "@ha/ssh-public-keys"
 import { spawnSync } from "node:child_process"
-import { createHash } from "node:crypto"
+import { brotliCompressSync } from "node:zlib"
 import fs from "node:fs"
 import path from "node:path"
 
@@ -37,10 +37,13 @@ const repositoryFolder = "counted/failed-attempt-trial"
 // Far more than the trial wrote. A repository listed over it is not opened.
 const mostFiles = 200
 const mostBytes = 10_000_000
-const keyName = "smith-simms-truenas-counted-2cb8798c"
-// The names restic gives its files; any other under counted/ is printed.
+// Of a long terminal output only the last 200 lines and 16,000 characters are
+// kept. This leaves room for each line's prefix and for Nx's closing lines.
+const mostPrinted = 13_000
+// The names restic gives its files. Any other name is counted, never printed.
 const resticName =
-  /^counted\/[a-z-]+-trial\/(config|(keys|index|snapshots|locks)\/[0-9a-f]{64}|data\/[0-9a-f]{2}\/[0-9a-f]{64})$/
+  /^(config|(keys|index|snapshots|locks)\/[0-9a-f]{64}|data\/[0-9a-f]{2}\/[0-9a-f]{64})$/
+const keyName = "smith-simms-truenas-counted-2cb8798c"
 // The NAS script's exit status for the command that failed. Nothing it or ssh
 // wrote is shown, since either can quote a secret.
 const nasSteps: Record<number, string> = {
@@ -245,91 +248,171 @@ const run = async (
     }
   }
   const currentNameInRepository = (f: any): boolean | null =>
-    opened && newest.get(f.fileName) === f && f.action === "upload"
+    opened &&
+    f.fileName.startsWith(`${repositoryFolder}/`) &&
+    newest.get(f.fileName) === f &&
+    f.action === "upload"
       ? names.has(f.fileName)
       : null
 
-  // Only the end of a long output is kept, so each part is one line, the versions
-  // are summed up and what 1Password holds comes last.
-  const groups: Record<
-    string,
-    { versions: number; bytes: number; inRepository: number; not: number }
-  > = {}
-  for (const f of files) {
-    const kind = f.fileName.split("/").slice(1, 3).join("/")
-    const group = (groups[`${kind} ${f.action}`] ??= {
-      versions: 0,
-      bytes: 0,
-      inRepository: 0,
-      not: 0,
-    })
-    group.versions++
-    group.bytes += f.contentLength
-    const current = currentNameInRepository(f)
-    if (current === true) group.inRepository++
-    if (current === false) group.not++
-  }
-  const uploads = files.map((f) => f.uploadTimestamp).sort((a, b) => a - b)
-  const at = (time?: number) =>
-    time === undefined ? null : new Date(time).toISOString()
-  const report = {
-    // Its names and snapshots are counted: the first run showed them.
-    nas: {
-      ...nas,
-      repository: {
-        opened,
-        snapshots: nas.repository.snapshots?.length,
-        files: nas.repository.files?.length,
-      },
-    },
-    versions: {
-      count: files.length,
-      // The same versions give the same digest, so a later removal can tell that
-      // it is looking at exactly these.
-      digest: createHash("sha256")
-        .update(
-          files
-            .map((f) => `${f.fileName}\n${f.fileId}\n${f.action}\n`)
-            .sort()
-            .join(""),
-        )
-        .digest("hex"),
-      firstUpload: at(uploads[0]),
-      lastUpload: at(uploads.at(-1)),
-      otherNames: files
-        .map((f) => f.fileName)
-        .filter((name) => !resticName.test(name))
-        .slice(0, 5),
-    },
-    ...groups,
-    lifecycleRules,
-    keys: keys.map((k) => ({
-      isTrialName: k.keyName === keyName,
-      id: ending(k.applicationKeyId),
-      isSavedId: k.applicationKeyId === keyId,
-      capabilities: k.capabilities.join(" "),
-      limitedToCounted: k.namePrefix === "counted/",
-      onlyThisBucket: k.bucketIds?.length === 1 && k.bucketIds[0] === bucketId,
-    })),
-    onePassword: {
-      account,
-      trialVault,
-      masterVault,
-      items: items.map((i) => ({
-        id: i.id,
-        title: i.title,
-        version: i.version,
-        created: i.created_at,
-        updated: i.updated_at,
-      })),
-      savedKeyId: keyId ? ending(keyId) : null,
-    },
-  }
-  logger.info(
-    Object.entries(report)
-      .map(([name, value]) => `${name}: ${JSON.stringify(value)}`)
-      .join("\n"),
+  // One line a section, between a first and a last line that give their number,
+  // so that a cut output shows itself. What was not read, or not shown, says so.
+  const list = (all: any[] = [], most = 2) => ({
+    count: all.length,
+    first: all.slice(0, most),
+    ...(all.length > most && { unproven: `${all.length - most} not shown` }),
+  })
+  const notOpened = !opened && { unproven: "the repository was not opened" }
+  const syncCredentials = [
+    ...new Set(nas.cloudSyncs.map((s: any) => s.credential)),
+  ]
+  // The failed night's versions under restic's names, those the opened repository
+  // names first. Only their newest upload is shown to be the trial's.
+  const inFolder = files.filter((f) =>
+    f.fileName.startsWith(`${repositoryFolder}/`),
   )
+  const relative = (f: any): string =>
+    f.fileName.slice(repositoryFolder.length + 1)
+  const idPrefix = `4_z${bucketId}_`
+  const rows = inFolder
+    .filter((f) => resticName.test(relative(f)))
+    .sort(
+      (a, b) =>
+        Number(currentNameInRepository(b) === true) -
+        Number(currentNameInRepository(a) === true),
+    )
+    .map((f) => [
+      relative(f),
+      f.fileId.startsWith(idPrefix)
+        ? f.fileId.slice(idPrefix.length)
+        : `=${f.fileId}`,
+      f.action,
+      currentNameInRepository(f) === true ? "named" : "unproven",
+    ])
+  const sections: [string, unknown][] = [
+    [
+      "tasks",
+      list(
+        nas.tasks.map(({ asMade, ...t }: any) => ({
+          ...t,
+          notAsMade: Object.keys(asMade).filter((k) => !asMade[k]),
+        })),
+      ),
+    ],
+    [
+      "keyUse",
+      {
+        credentials: list(nas.credentials),
+        users: list(nas.usersOfThoseCredentials, 4),
+        cloudSyncs: {
+          count: nas.cloudSyncs.length,
+          enabled: nas.cloudSyncs.filter((s: any) => s.enabled).length,
+          credentials: list(syncCredentials, 4),
+        },
+        cronJobs: list(nas.cronJobs),
+      },
+    ],
+    [
+      "fixture",
+      nas.fixture && { ...nas.fixture, files: list(nas.fixture.files, 3) },
+    ],
+    [
+      "snapshots",
+      {
+        ...list(
+          nas.repository.snapshots?.map((s: any) => ({
+            ...s,
+            id: s.id.slice(0, 8),
+          })),
+          8,
+        ),
+        ...notOpened,
+      },
+    ],
+    [
+      "otherVersions",
+      {
+        gamingPc: files.filter((f) =>
+          f.fileName.startsWith("counted/gaming-pc-trial/"),
+        ).length,
+        elsewhere: files.filter(
+          (f) =>
+            !f.fileName.startsWith("counted/gaming-pc-trial/") &&
+            !inFolder.includes(f),
+        ).length,
+        otherNamesInTheFailedNight: inFolder.length - rows.length,
+        unproven: "none of these was compared with a repository",
+      },
+    ],
+    [
+      "lifecycleRules",
+      list(
+        lifecycleRules.map((r: any) => ({
+          ofCounted: r.fileNamePrefix === "counted/",
+          ofEverything: r.fileNamePrefix === "",
+          daysFromHidingToDeleting: r.daysFromHidingToDeleting,
+          daysFromUploadingToHiding: r.daysFromUploadingToHiding,
+        })),
+        3,
+      ),
+    ],
+    [
+      "keys",
+      list(
+        keys.map((k) => ({
+          isTrialName: k.keyName === keyName,
+          id: ending(k.applicationKeyId),
+          isSavedId: k.applicationKeyId === keyId,
+          capabilities: k.capabilities.join(" "),
+          limitedToCounted: k.namePrefix === "counted/",
+          onlyThisBucket:
+            k.bucketIds?.length === 1 && k.bucketIds[0] === bucketId,
+        })),
+      ),
+    ],
+    [
+      "onePassword",
+      {
+        account,
+        trialVault,
+        masterVault,
+        items: list(
+          items.map((i) => ({
+            id: i.id,
+            title: i.title,
+            version: i.version,
+            created: i.created_at,
+            updated: i.updated_at,
+          })),
+        ),
+        savedKeyId: keyId ? ending(keyId) : null,
+      },
+    ],
+  ]
+  const count = sections.length + 1
+  // The rows are packed without loss: brotli, then base64, of their JSON.
+  const printed = (shown: number): string =>
+    [
+      `INVENTORY START: ${count} sections follow.`,
+      ...sections.map(([name, value]) => `${name}: ${JSON.stringify(value)}`),
+      `failedNightVersions: ${JSON.stringify({
+        count: rows.length,
+        shown,
+        idPrefix,
+        columns: ["name", "id", "action", "match"],
+        ...(shown < rows.length && {
+          unproven: `${rows.length - shown} not shown`,
+        }),
+        ...notOpened,
+        brotliBase64: brotliCompressSync(
+          JSON.stringify(rows.slice(0, shown)),
+        ).toString("base64"),
+      })}`,
+      `INVENTORY END: ${count} sections.`,
+    ].join("\n")
+  let shown = rows.length
+  while (shown > 0 && printed(shown).length > mostPrinted) shown--
+  logger.info(printed(shown))
   logger.info("NOTHING WAS CHANGED.")
 }
 

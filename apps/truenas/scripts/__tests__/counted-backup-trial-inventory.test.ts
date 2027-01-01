@@ -1,6 +1,7 @@
 // Source: the choice to verify ownership first and remove only confirmed leftovers
 // of the counted backup trial.
 import { createHash } from "node:crypto"
+import { brotliDecompressSync } from "node:zlib"
 
 const info = jest.fn()
 jest.mock("@ha/logger", () => ({ logger: { info } }))
@@ -25,14 +26,17 @@ const version = (fileName: string, fileId: string, action = "upload") => ({
   contentLength: 1,
   uploadTimestamp: 0,
 })
+const [indexed, keyFile] = ["a".repeat(64), "b".repeat(64)]
 // A name's versions come newest first.
 const listed = [
-  version(`${night}/config`, "current"),
+  version(`${night}/config`, "4_zb_current"),
   version(`${night}/config`, "older"),
-  version(`${night}/index/a`, "marker", "hide"),
-  version(`${night}/index/a`, "hidden"),
-  version(`${night}/notes.txt`, "notes"),
-  version("counted/other/config", "other-folder"),
+  version(`${night}/index/${indexed}`, "marker", "hide"),
+  version(`${night}/index/${indexed}`, "hidden"),
+  version(`${night}/keys/${keyFile}`, "key-file"),
+  version(`${night}/pasted-secret`, "odd"),
+  version("counted/gaming-pc-trial/config", "gaming"),
+  version("counted/other-secret/config", "other-folder"),
 ]
 const trialKey = {
   keyName,
@@ -49,6 +53,17 @@ const world = (broken = 0) => {
     keys: [trialKey],
     files: listed,
     opened: true,
+    nas: {
+      tasks: [] as any[],
+      credentials: [] as any[],
+      usersOfThoseCredentials: [] as any[],
+      cloudSyncs: [] as any[],
+      cronJobs: [] as any[],
+      fixture: null as any,
+    },
+    names: ["config", `index/${"a".repeat(64)}`],
+    snapshots: [] as any[],
+    rules: ["three days"] as any[],
     nasStatus: 0,
     sent: {} as any,
   }
@@ -74,7 +89,7 @@ const world = (broken = 0) => {
           },
         },
         b2_list_buckets: {
-          buckets: [{ bucketId: "b", lifecycleRules: ["three days"] }],
+          buckets: [{ bucketId: "b", lifecycleRules: w.rules }],
         },
         b2_list_keys: {
           keys: [...w.keys, { keyName: "another", applicationKeyId: "other" }],
@@ -128,7 +143,12 @@ const world = (broken = 0) => {
       return {
         status: failed ? 1 : w.nasStatus,
         stdout: JSON.stringify({
-          repository: { opened: w.opened, files: ["config", "index/a"] },
+          ...w.nas,
+          repository: {
+            opened: w.opened,
+            files: w.names,
+            snapshots: w.snapshots,
+          },
         }),
       }
     },
@@ -136,25 +156,23 @@ const world = (broken = 0) => {
   return { calls, ports, w, argsOfOp }
 }
 
-/** The printed lines, each read back by its name. */
+/** The sections between the first and the last line, each read by its name. */
 const printed = (): Record<string, any> =>
   Object.fromEntries(
     String(info.mock.calls[0][0])
       .split("\n")
+      .slice(1, -1)
       .map((line) => {
         const colon = line.indexOf(": ")
         return [line.slice(0, colon), JSON.parse(line.slice(colon + 2))]
       }),
   )
-const digest = (files: typeof listed) =>
-  createHash("sha256")
-    .update(
-      files
-        .map((f) => `${f.fileName}\n${f.fileId}\n${f.action}\n`)
-        .sort()
-        .join(""),
-    )
-    .digest("hex")
+const versionRows = (): string[][] =>
+  JSON.parse(
+    brotliDecompressSync(
+      Buffer.from(printed().failedNightVersions.brotliBase64, "base64"),
+    ).toString(),
+  )
 
 const configurationApi = { get: async () => "ssh-ed25519 AAAA" } as any
 
@@ -179,31 +197,34 @@ describe("the counted backup trial's inventory", () => {
       expect(args.join(" ")).toContain("--vault the-vault")
     }
     const found = printed()
-    expect(found.onePassword.items.map((i: any) => i.id)).toEqual(["a"])
-    expect(found.keys).toEqual([
+    expect(found.onePassword.items.first.map((i: any) => i.id)).toEqual(["a"])
+    expect(found.keys.first).toEqual([
       expect.objectContaining({ isSavedId: true, onlyThisBucket: true }),
     ])
     // Only a name's newest upload is compared with the opened repository.
-    expect(found["failed-attempt-trial/config upload"]).toMatchObject({
-      versions: 2,
-      inRepository: 1,
-      not: 0,
+    expect(versionRows()).toEqual([
+      ["config", "current", "upload", "named"],
+      ["config", "=older", "upload", "unproven"],
+      [`index/${indexed}`, "=marker", "hide", "unproven"],
+      [`index/${indexed}`, "=hidden", "upload", "unproven"],
+      [`keys/${keyFile}`, "=key-file", "upload", "unproven"],
+    ])
+    expect(found.failedNightVersions).toMatchObject({
+      count: 5,
+      shown: 5,
+      idPrefix: "4_zb_",
     })
-    expect(found["failed-attempt-trial/index upload"]).toMatchObject({
-      inRepository: 0,
-      not: 0,
+    expect(found.otherVersions).toMatchObject({
+      gamingPc: 1,
+      elsewhere: 1,
+      otherNamesInTheFailedNight: 1,
     })
-    expect(found["failed-attempt-trial/notes.txt upload"]).toMatchObject({
-      not: 1,
-    })
-    expect(found["other/config upload"]).toMatchObject({ not: 1 })
-    expect(found.versions.count).toBe(listed.length)
-    expect(found.versions.digest).toBe(digest(listed))
-    expect(found.versions.otherNames).toContain(`${night}/notes.txt`)
-    // The run that keeps only the end of the output still has all of it.
-    expect(String(info.mock.calls[0][0]).split("\n").at(-1)).toMatch(
-      /^onePassword: /,
-    )
+    const lines = String(info.mock.calls[0][0]).split("\n")
+    expect(lines[0]).toBe("INVENTORY START: 9 sections follow.")
+    expect(lines.at(-1)).toBe("INVENTORY END: 9 sections.")
+    expect(lines).toHaveLength(11)
+    // No name but restic's own is shown.
+    expect(lines.join()).not.toMatch(/pasted-secret|other-secret/)
     const said = info.mock.calls.join()
     for (const secret of [...secrets, keyId]) {
       expect(said).not.toContain(secret)
@@ -229,11 +250,69 @@ describe("the counted backup trial's inventory", () => {
       await inventory(ports)
 
       expect(w.sent.openRepository).toBe(false)
-      const compared = Object.values(printed()).filter((v) => "not" in v)
-      for (const group of compared) {
-        expect(group).toMatchObject({ inRepository: 0, not: 0 })
-      }
+      expect(versionRows().map((row) => row[3])).not.toContain("named")
+      expect(printed().snapshots.unproven).toBe("the repository was not opened")
     }
+  })
+
+  it("fits the kept end of the output with all it could have to say", async () => {
+    const { ports, w } = world()
+    const many = (of: any) => Array(40).fill(of)
+    const hash = (i: number) =>
+      createHash("sha256").update(String(i)).digest("hex")
+    w.names = Array.from({ length: 200 }, (_, i) => `data/00/${hash(i)}`)
+    w.files = w.names.map((n, i) =>
+      version(`${night}/${n}`, `4_zb_${hash(i + 200).slice(0, 70)}`),
+    )
+    const asMade = Object.fromEntries(
+      Array.from({ length: 13 }, (_, i) => [`setting_${i}`, false]),
+    )
+    w.nas = {
+      tasks: many({ id: 1, trialName: "x".repeat(40), credential: 3, asMade }),
+      credentials: many({ id: 3, trialName: true, s3: true }),
+      usersOfThoseCredentials: many({ kind: "backup", id: 1 }),
+      cloudSyncs: many({ id: 1, enabled: true, credential: 2 }),
+      cronJobs: many({ id: 1, removesTheFixture: true }),
+      fixture: {
+        isFolder: true,
+        ownedByMe: true,
+        files: many({ trialName: "file-0.txt", asWritten: true }),
+      },
+    }
+    w.snapshots = many({
+      id: "a".repeat(64),
+      time: "2027-01-01T09:49:59.499550295-05:00",
+      ofTheFixture: true,
+    })
+    w.rules = many({ fileNamePrefix: "", daysFromHidingToDeleting: 3 })
+
+    await inventory(ports)
+
+    // What the terminal step keeps: the last 200 lines, then 16,000 characters.
+    const output = [
+      ...info.mock.calls
+        .join("\n")
+        .split("\n")
+        .map((line) => `truenas: info: ${line}`),
+      ...Array(30).fill(
+        "  Nx's closing lines, as long as the longest of them.",
+      ),
+    ]
+    const kept = output.slice(-200).join("\n").slice(-16_000)
+    expect(kept).toContain("INVENTORY START: 9 sections follow.")
+    expect(kept).toContain("INVENTORY END: 9 sections.")
+    const { failedNightVersions: night200, tasks } = printed()
+    expect(tasks.unproven).toBe("38 not shown")
+    expect(night200.count).toBe(200)
+    expect(night200.shown).toBeGreaterThan(60)
+    expect(night200.unproven).toBe(`${200 - night200.shown} not shown`)
+    expect(versionRows()).toHaveLength(night200.shown)
+    expect(versionRows()[0]).toEqual([
+      `data/00/${hash(0)}`,
+      hash(200).slice(0, 70),
+      "upload",
+      "named",
+    ])
   })
 
   it("names the NAS command that failed and shows nothing it wrote", async () => {
