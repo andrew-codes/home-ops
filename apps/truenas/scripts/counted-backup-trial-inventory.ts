@@ -33,10 +33,19 @@ const bucket = "smith-simms-family-truenas"
 const vault = "home-ops"
 const adminVault = "Private"
 const repositoryFolder = "counted/failed-attempt-trial"
-// Far more than the trial wrote. A repository over it is not downloaded.
+// Far more than the trial wrote. A repository listed over it is not opened.
 const mostFiles = 200
 const mostBytes = 10_000_000
 const keyName = "smith-simms-truenas-counted-2cb8798c"
+// The NAS script's exit status for the command that failed. Nothing it or ssh
+// wrote is shown, since either can quote a secret.
+const nasSteps: Record<number, string> = {
+  10: "reading the credentials",
+  11: "reading the backup tasks",
+  12: "reading the cloud syncs",
+  13: "reading the cron jobs",
+  14: "restic",
+}
 const itemTitle = "truenas-counted-backups"
 const itemTitles = [itemTitle, `${itemTitle} request ${keyName}`]
 const script = path.join(
@@ -51,12 +60,12 @@ const script = path.join(
 type InventoryPorts = {
   fetch: typeof fetch
   run: Run
-  /** ssh to the NAS; returns what it printed, none of which is shown as it is. */
+  /** ssh to the NAS; returns what it printed, which is not shown as it is. */
   nas: (
     args: string[],
     input: string,
     env: Record<string, string>,
-  ) => { status: number | null; stdout: string; stderr: string }
+  ) => { status: number | null; stdout: string }
 }
 
 const ports: InventoryPorts = {
@@ -67,14 +76,10 @@ const ports: InventoryPorts = {
       input,
       env: { ...process.env, ...env },
       encoding: "utf8",
-      stdio: "pipe",
+      stdio: ["pipe", "pipe", "ignore"],
       maxBuffer: 10_000_000,
     })
-    return {
-      status: done.status,
-      stdout: done.stdout ?? "",
-      stderr: done.stderr ?? "",
-    }
+    return { status: done.status, stdout: done.stdout ?? "" }
   },
 }
 
@@ -216,9 +221,10 @@ const run = async (
     ),
   )
   if (done.status !== 0) {
-    // Only the script's own line, which names a command and its exit status.
-    const why = /^Stopped on the NAS: [\w .-]+$/m.exec(done.stderr)?.[0] ?? ""
-    throw new Error(`The NAS part exited ${done.status}. ${why}`.trim())
+    const step = nasSteps[done.status ?? 0]
+    throw new Error(
+      `The NAS part exited ${done.status}${step ? `: ${step} failed` : ""}.`,
+    )
   }
   const nas = parsed("The NAS", done.stdout)
   // A match of names says nothing of who wrote a version: the repository was

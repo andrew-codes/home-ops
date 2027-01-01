@@ -4,7 +4,7 @@ Run by scripts/counted-backup-trial-inventory.ts over SSH, as the admin user, wi
 the trial's {"keyId", "key", "password", "openRepository"} as JSON on standard
 input. It changes nothing and prints one JSON document of IDs, times, numbers and
 yes or no answers: a task's scripts, a cron job's command or a credential's name
-can hold a secret. Of a command that fails it says only which and its exit status.
+can hold a secret. Of a command that fails it says only which, by its own exit status.
 """
 
 import json
@@ -20,6 +20,16 @@ CREDENTIAL = "Backblaze B2 counted backups"
 FIXTURE = "/mnt/tank/counted-backup-trial-fixture"
 TASKS = ("Counted backup trial - gaming-pc", "Counted backup trial - failed attempt")
 CRON = "Remove the counted backup trial folder"
+# The exit status that names the command that failed.
+STEPS = {
+    "cloudsync.credentials.query": 10,
+    "cloud_backup.query": 11,
+    "cloudsync.query": 12,
+    "cronjob.query": 13,
+    "restic": 14,
+}
+# Each restic command opens the repository anew, so the number of them is bounded.
+MOST_INDEXES = 10
 
 
 EXPECTED = {
@@ -29,19 +39,20 @@ EXPECTED = {
 
 
 class Failed(Exception):
-    pass
+    def __init__(self, status=1):
+        super().__init__()
+        self.status = status
 
 
-def output(command, **options):
+def output(step, command, **options):
     done = subprocess.run(command, capture_output=True, text=True, timeout=120, **options)
     if done.returncode != 0:
-        name = " ".join(command[:3] if command[0] == "midclt" else command[:1])
-        raise Failed(f"{name} exited {done.returncode}")
+        raise Failed(STEPS[step])
     return done.stdout
 
 
 def query(method, *filters):
-    return json.loads(output(["midclt", "call", method, *(json.dumps(f) for f in filters)]))
+    return json.loads(output(method, ["midclt", "call", method, *(json.dumps(f) for f in filters)]))
 
 
 def key_of(credential):
@@ -50,45 +61,63 @@ def key_of(credential):
     return provider.get("access_key_id") or provider.get("account")
 
 
-def as_written(path, name, found):
+def as_written(folder, name, found):
     """Whether the file holds what the trial wrote. Only a file that could be the
-    trial's own is opened: None for any other."""
+    trial's own is read: None for any other, or for one replaced meanwhile."""
     number = re.fullmatch(r"file-([012])\.txt", name)
-    if not number or not stat.S_ISREG(found.st_mode):
+    if not number:
         return None
     expected = f"failed attempt trial, file {number[1]}\n".encode()
-    if found.st_uid != os.geteuid() or found.st_nlink != 1 or found.st_size != len(expected):
+
+    def eligible(file):
+        return (
+            stat.S_ISREG(file.st_mode)
+            and file.st_uid == os.geteuid()
+            and file.st_nlink == 1
+            and file.st_size == len(expected)
+        )
+
+    if not eligible(found):
         return None
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+    try:
+        opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    except OSError:
+        return None
+    with os.fdopen(opened, "rb") as handle:
+        # What was opened is checked itself: the name may point elsewhere by now.
+        now = os.fstat(handle.fileno())
+        if not eligible(now) or (now.st_dev, now.st_ino) != (found.st_dev, found.st_ino):
+            return None
         return handle.read(len(expected) + 1) == expected
 
 
 def fixture():
     if not os.path.lexists(FIXTURE):
         return None
-    folder = os.lstat(FIXTURE)
-    files = []
-    for name in sorted(os.listdir(FIXTURE)) if stat.S_ISDIR(folder.st_mode) else []:
-        path = f"{FIXTURE}/{name}"
-        found = os.lstat(path)
-        files.append(
-            {
-                "trialName": name if re.fullmatch(r"file-[012]\.txt", name) else None,
-                "ownedByMe": found.st_uid == os.geteuid(),
-                "links": found.st_nlink,
-                "asWritten": as_written(path, name, found),
-            }
-        )
-    return {
-        "isFolder": stat.S_ISDIR(folder.st_mode),
-        "ownedByMe": folder.st_uid == os.geteuid(),
-        "files": files,
-    }
+    if not stat.S_ISDIR(os.lstat(FIXTURE).st_mode):
+        return {"isFolder": False, "ownedByMe": False, "files": []}
+    # Held open, so that every file is looked up in this folder and no other.
+    folder = os.open(FIXTURE, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        files = []
+        for name in sorted(os.listdir(folder)):
+            found = os.stat(name, dir_fd=folder, follow_symlinks=False)
+            files.append(
+                {
+                    "trialName": name if re.fullmatch(r"file-[012]\.txt", name) else None,
+                    "ownedByMe": found.st_uid == os.geteuid(),
+                    "links": found.st_nlink,
+                    "asWritten": as_written(folder, name, found),
+                }
+            )
+        return {"isFolder": True, "ownedByMe": os.fstat(folder).st_uid == os.geteuid(), "files": files}
+    finally:
+        os.close(folder)
 
 
 def hex_id(value):
     if not (isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value)):
-        raise Failed("restic named something that is not an ID")
+        raise Failed(STEPS["restic"])
     return value
 
 
@@ -110,10 +139,12 @@ def repository(holders, settings):
     def restic(*args):
         # No lock, no cache: neither the repository nor the NAS is written to.
         target = f"s3:{endpoint}/{BUCKET}/{REPOSITORY}"
-        return output(["restic", "--no-lock", "--no-cache", "-r", target, *args], env=env)
+        return output("restic", ["restic", "--no-lock", "--no-cache", "-r", target, *args], env=env)
 
     restic("cat", "config")
     indexes = [hex_id(i) for i in restic("list", "index").split()]
+    if len(indexes) > MOST_INDEXES:
+        return {"opened": False}
     packs = [hex_id(p["id"]) for i in indexes for p in json.loads(restic("cat", "index", i))["packs"]]
     snapshots = json.loads(restic("snapshots", "--json"))
     return {
@@ -211,11 +242,9 @@ def main():
     try:
         print(json.dumps(inventory(json.load(sys.stdin))))
     except Failed as error:
-        print(f"Stopped on the NAS: {error}", file=sys.stderr)
-        return 1
-    except Exception as error:
+        return error.status
+    except Exception:
         # Its message could quote what it read.
-        print(f"Stopped on the NAS: {type(error).__name__}", file=sys.stderr)
         return 1
     return 0
 

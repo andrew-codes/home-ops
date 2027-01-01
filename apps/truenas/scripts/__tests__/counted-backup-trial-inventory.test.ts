@@ -42,7 +42,13 @@ const trialKey = {
 /** `broken` names the outside call that fails, by its number. */
 const world = (broken = 0) => {
   const calls: string[] = []
-  const w = { keys: [trialKey], files: listed, opened: true, sent: {} as any }
+  const w = {
+    keys: [trialKey],
+    files: listed,
+    opened: true,
+    nasStatus: 0,
+    sent: {} as any,
+  }
   const argsOfOp: string[][] = []
   let count = 0
   const call = (what: string) => {
@@ -117,13 +123,10 @@ const world = (broken = 0) => {
       const failed = call("nas")
       // A run that ignored the status would take this for the answer.
       return {
-        status: failed ? 1 : 0,
+        status: failed ? 1 : w.nasStatus,
         stdout: JSON.stringify({
           repository: { opened: w.opened, files: ["config", "index/a"] },
         }),
-        stderr: failed
-          ? `${secrets.join()}\nStopped on the NAS: midclt call x exited 1\n`
-          : "",
       }
     },
   }
@@ -198,6 +201,20 @@ describe("the counted backup trial's inventory", () => {
       const { versions } = JSON.parse(info.mock.calls[0][0]).backblaze
       expect(versions.map((v: any) => v.currentNameInRepository)).toEqual(
         versions.map(() => null),
+      )
+    }
+  })
+
+  it("names the NAS command that failed and shows nothing it wrote", async () => {
+    for (const [status, said] of [
+      [14, "exited 14: restic failed."],
+      [255, "exited 255."],
+    ] as const) {
+      const { ports, w } = world()
+      w.nasStatus = status
+
+      await expect(inventory(ports)).rejects.toThrow(
+        new Error(`The NAS part ${said}`),
       )
     }
   })

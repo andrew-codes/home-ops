@@ -56,7 +56,7 @@ if os.environ.get("BROKEN") == "restic":
 if args == ["cat", "config"]:
     print("{}")
 elif args == ["list", "index"]:
-    print("${index}")
+    print("\\n".join(["${index}"] * int(os.environ.get("INDEXES", "1"))))
 elif args[:2] == ["cat", "index"]:
     print(json.dumps({"packs": [{"id": "${pack}"}]}))
 elif args == ["snapshots", "--json"]:
@@ -85,7 +85,6 @@ const nas = () => {
   fs.linkSync(path.join(dir, "elsewhere"), path.join(fixture, "file-1.txt"))
   fs.writeFileSync(path.join(fixture, "secret-notes.txt"), "someone else's\n")
   fs.chmodSync(path.join(fixture, "secret-notes.txt"), 0)
-  fs.chmodSync(path.join(fixture, "file-1.txt"), 0)
   const s3 = {
     type: "S3",
     access_key_id: keyId,
@@ -140,19 +139,35 @@ const nas = () => {
       .readFileSync(script, "utf8")
       .replace("/mnt/tank/counted-backup-trial-fixture", fixture),
   )
-  const run = (broken = "", over = {}) =>
-    spawnSync("python3", [moved], {
+  const run = (broken = "", over = {}, env = {}, program = moved) =>
+    spawnSync("python3", [program], {
       input: JSON.stringify({ ...settings, ...over }),
       encoding: "utf8",
       env: {
         ...process.env,
         PATH: `${dir}:${process.env.PATH}`,
         BROKEN: broken,
+        ...env,
       },
     })
   const calls = () =>
     fs.readFileSync(path.join(dir, "calls"), "utf8").trim().split("\n")
-  return { run, calls }
+  // Swaps file-0 for the linked file just before the script opens it.
+  const swapped = path.join(dir, "swapped.py")
+  fs.writeFileSync(
+    swapped,
+    `import os, runpy
+real = os.open
+def swap(name, *args, **more):
+    if name == "file-0.txt":
+        os.link(${JSON.stringify(path.join(dir, "elsewhere"))}, ${JSON.stringify(path.join(fixture, "new"))})
+        os.replace(${JSON.stringify(path.join(fixture, "new"))}, ${JSON.stringify(path.join(fixture, "file-0.txt"))})
+    return real(name, *args, **more)
+os.open = swap
+runpy.run_path(${JSON.stringify(moved)}, run_name="__main__")
+`,
+  )
+  return { run, calls, swapped }
 }
 
 describe("the inventory of the counted backup trial on the NAS", () => {
@@ -204,20 +219,34 @@ describe("the inventory of the counted backup trial on the NAS", () => {
     expect(calls().filter((c) => c.startsWith("restic"))).toEqual([])
   })
 
-  it("says only which command failed, and nothing it printed", () => {
-    for (const broken of [
-      "cloudsync.credentials.query",
-      "cloud_backup.query",
-      "cloudsync.query",
-      "cronjob.query",
-      "restic",
-    ]) {
+  it("says only which command failed, by its status, and prints nothing", () => {
+    for (const [broken, status] of [
+      ["cloudsync.credentials.query", 10],
+      ["cloud_backup.query", 11],
+      ["cloudsync.query", 12],
+      ["cronjob.query", 13],
+      ["restic", 14],
+    ] as const) {
       const done = nas().run(broken)
 
-      expect(done.status).toBe(1)
-      expect(done.stdout).toBe("")
-      expect(done.stderr).toContain("exited 1")
-      expect(done.stderr).not.toContain("secret")
+      expect(done.status).toBe(status)
+      expect(done.stdout + done.stderr).toBe("")
     }
+  })
+
+  it("runs a bounded number of restic commands", () => {
+    const { run, calls } = nas()
+    const done = run("", {}, { INDEXES: "11" })
+
+    expect(JSON.parse(done.stdout).repository).toEqual({ opened: false })
+    expect(calls().filter((c) => c.startsWith("restic cat index"))).toEqual([])
+  })
+
+  it("does not read a file put in a fixture file's place", () => {
+    const { run, swapped } = nas()
+    const done = run("", {}, {}, swapped)
+
+    expect(done.stderr).toBe("")
+    expect(JSON.parse(done.stdout).fixture.files[0].asWritten).toBeNull()
   })
 })
