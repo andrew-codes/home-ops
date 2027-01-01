@@ -126,7 +126,7 @@ remained available, and swap did not grow.
 | **Total**                       | **115.3**   |
 | **Below 123.5 by**              | **about 8** |
 
-The configured maximums now fit on `pve-next`. since the 32 GiB floor was applied on Dec 31, windows-dev has
+The configured maximums now fit on `pve-next`. Since the 32 GiB floor was applied on Dec 31, windows-dev has
 kept all its memory, so the memory taken back above 85% came from firstmate. The measurements
 are in windows-dev's [Room on `pve-next`](../windows-dev/README.md#room-on-pve-next).
 Without k8s-main on `pve-next`, the host's own use and the other claims add up to 91.3 GiB.
