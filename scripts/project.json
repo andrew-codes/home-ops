@@ -16,6 +16,7 @@
         "{projectRoot}/**/*",
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
         "{workspaceRoot}/.github/actions/test-node-setup/action.yml",
+        "{workspaceRoot}/.github/actions/kubeseal/action.yml",
         "{workspaceRoot}/.github/workflows/*.yml",
         "{workspaceRoot}/.github/workflows/*.yaml",
         "{workspaceRoot}/deployments/production/docs-watch/**/*",
@@ -58,11 +59,35 @@
       "options": {
         "command": "python3 tests/run-test-list.py tests/scripts-tests.txt",
         "cwd": "{projectRoot}"
-      },
-      "configurations": {
-        "ci-part-1": { "command": "python3 bin/ci-test-parts.py scripts 1" },
-        "ci-part-2": { "command": "python3 bin/ci-test-parts.py scripts 2" },
-        "ci-part-3": { "command": "python3 bin/ci-test-parts.py scripts 3" }
+      }
+    },
+    "ci-part-1": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["^prepare", "prepare"],
+      "options": {
+        "command": "python3 bin/ci-test-parts.py scripts 1",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "ci-part-2": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["^prepare", "prepare"],
+      "options": {
+        "command": "python3 bin/ci-test-parts.py scripts 2",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "ci-part-3": {
+      "executor": "nx:run-commands",
+      "dependsOn": [
+        "^prepare",
+        "prepare",
+        "test/task-graph",
+        "test/type-checked-files"
+      ],
+      "options": {
+        "command": "python3 bin/ci-test-parts.py scripts 3",
+        "cwd": "{projectRoot}"
       }
     },
     "test/task-graph": {

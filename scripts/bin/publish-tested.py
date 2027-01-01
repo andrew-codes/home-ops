@@ -57,7 +57,7 @@ def decide(commit, repository, coverage):
         coverage.mkdir(parents=True)
         gh_output("run", "download", runs[0], "--repo", repository, "--dir", str(coverage),
                   "--pattern", "coverage-part-*")
-        for part in (1, 2):
+        for part in (1, 2, 3):
             folder = coverage / f"coverage-part-{part}"
             reports = (path for path in folder.rglob("lcov.info") if path.is_file() and path.stat().st_size > 0)
             if (folder / "tested-tree.txt").read_text().strip() != tree or not next(reports, None):

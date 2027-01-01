@@ -84,7 +84,7 @@ def scripts_parts(commands, autos, files, targets, parts=SCRIPTS_PARTS, auto_par
     """The (listed commands, auto-* files) of each part.
 
     commands are the test list's lines, autos the auto-* paths, files every path under
-    scripts/tests and targets the commands of the scripts project's other test targets.
+    scripts/tests and targets the commands of the test targets the CI parts depend on.
     """
     assigned = [command for part in parts for command in part]
     if len(assigned) != len(set(assigned)) or len(commands) != len(set(commands)):
@@ -93,14 +93,25 @@ def scripts_parts(commands, autos, files, targets, parts=SCRIPTS_PARTS, auto_par
     stale = set(assigned) - set(commands)
     if missing or stale:
         raise ValueError(f"scripts test assignment differs: unassigned={sorted(missing)}, not listed={sorted(stale)}")
+    def named(path, by):
+        # A command names a file by its path. unittest discovery names one directly in tests/ alone:
+        # it does not look into a folder that is not a package.
+        forms = [rf"(?:\./)?{re.escape(path)}"]
+        folder, _, name = path.rpartition("/")
+        if folder == "tests":
+            forms.append(rf"-p {re.escape(name)}")
+        pattern = re.compile(rf"(?:^|\s)(?:{'|'.join(forms)})(?=\s|$)")
+        return any(pattern.search(command) for command in by)
+
+    twice = sorted(path for path in autos if named(path, commands))
+    if twice:
+        raise ValueError(f"auto-* files run without a list line, remove: {twice}")
     unrun = []
     for path in files:
         name = path.rsplit("/", 1)[-1]
         if not (".test." in name or (name.startswith("test") and name.endswith(".py"))) or path in autos:
             continue
-        # A unittest command names its file alone, every other command by its path.
-        named = re.compile(rf"(?:^|[\s/])(?:{re.escape(path)}|-p {re.escape(name)})(?=\s|$)")
-        if not any(named.search(command) for command in [*commands, *targets]):
+        if not named(path, [*commands, *targets]):
             unrun.append(path)
     if unrun:
         raise ValueError(f"scripts test files that no part runs: {sorted(unrun)}")
@@ -116,7 +127,9 @@ def run_scripts(number):
     spec.loader.exec_module(runner)
     os.chdir(SCRIPTS)
     targets = json.loads((SCRIPTS / "project.json").read_text())["targets"]
-    others = [target["options"]["command"] for name, target in targets.items() if name.startswith("test/")]
+    wired = {dependency for name, target in targets.items() if name.startswith("ci-part-")
+             for dependency in target["dependsOn"] if dependency.startswith("test/")}
+    others = [targets[name]["options"]["command"] for name in wired]
     files = [path.as_posix() for path in pathlib.Path("tests").rglob("*")
              if path.is_file() and "__pycache__" not in path.parts]
     try:

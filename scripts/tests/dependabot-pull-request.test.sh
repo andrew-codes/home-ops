@@ -157,7 +157,7 @@ check "Verify PR - Tests cannot be skipped or forgiven" "none none none" \
 check "the test steps stay enabled for every actor" "16" \
   '[.jobs[].steps[] | select((.name // "") | test("^Run .* tests$")) | select(has("if") | not)] | length' tests_json
 check "only Coverage and its PR artifacts have conditions" \
-  "Coverage,Record the tested coverage tree,Keep the tested coverage,Coverage,Record the tested coverage tree,Keep the tested coverage" \
+  "Record the tested coverage tree,Keep the tested coverage,Coverage,Record the tested coverage tree,Keep the tested coverage,Coverage,Record the tested coverage tree,Keep the tested coverage" \
   '[.jobs[].steps[] | select(has("if")) | .name] | join(",")' tests_json
 check "Compile affected apps stays enabled for every actor" "1" \
   '[.jobs[].steps[]? | select(.name == "Compile affected apps") | select(has("if") | not)] | length'
@@ -167,8 +167,8 @@ check "Compile affected apps stays enabled for every actor" "1" \
 check "Coverage runs after failed tests, except for dependabot[bot]" \
   "always() && github.actor != 'dependabot[bot]',always() && github.actor != 'dependabot[bot]'" \
   '[.jobs.other_1.steps[], .jobs.other_2.steps[] | select(.name == "Coverage") | .if] | join(",")' tests_json
-check "both successful PR test parts keep their own tree and coverage" "true" \
-  '[range(1;3) as $n | .jobs["other_" + ($n|tostring)].steps as $s |
+check "each successful PR job with reports keeps its own tree and coverage" "true" \
+  '[(["other_1",1], ["other_2",2], ["pihole",3]) as [$job, $n] | .jobs[$job].steps as $s |
     ($s | any(.name == "Record the tested coverage tree" and .if == "success() && github.event_name == '\''pull_request'\''" and .run == "git rev-parse '\''HEAD^{tree}'\'' > tested-tree.txt")) and
     ($s | any(.name == "Keep the tested coverage" and .if == "success() && github.event_name == '\''pull_request'\''" and .uses == "actions/upload-artifact@v4" and .with.name == ("coverage-part-" + ($n|tostring)) and .with."include-hidden-files" == true and .with.overwrite == true and (.with.path | contains("**/.test-runs/unit/lcov.info"))))] | all' tests_json
 check "main uploads the kept reports under the merge SHA" "true" \

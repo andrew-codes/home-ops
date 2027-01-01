@@ -135,7 +135,8 @@ class ScriptsAssignments(unittest.TestCase):
         run = ["tests/listed.test.sh", "tests/test_named.py", "tests/direct.test.py", "tests/target.test.mjs",
                "tests/auto-new.test.sh", "tests/helper-container.py", "tests/wait.sh"]
         unrun = ["tests/new.test.sh", "tests/test_new.py", "tests/listed.test.sh.test.py", "tests/nested/listed.test.sh",
-                 "tests/named.py.test.mjs", "tests/direct.test.p"]
+                 "tests/named.py.test.mjs", "tests/direct.test.p",
+                 "tests/fixtures/test_named.py"]
         every = run + unrun
         for size in range(len(every) + 1):
             for files in itertools.combinations(every, size):
@@ -146,6 +147,12 @@ class ScriptsAssignments(unittest.TestCase):
                             parts.scripts_parts(commands, autos, list(files), targets, (commands,), (1,))
                     else:
                         parts.scripts_parts(commands, autos, list(files), targets, (commands,), (1,))
+
+    def test_a_command_that_names_an_auto_file_fails(self):
+        for command in ("./tests/auto-a.test.sh", "python3 tests/auto-a.test.sh",
+                        "python3 -m unittest discover -s tests -p auto-a.test.sh"):
+            with self.subTest(command=command), self.assertRaisesRegex(ValueError, "without a list line"):
+                parts.scripts_parts([command], ["tests/auto-a.test.sh"], [], [], ((command,),), (1,))
 
     def test_a_command_listed_twice_fails(self):
         with self.assertRaisesRegex(ValueError, "more than once"):
@@ -226,14 +233,23 @@ class ProjectAssignments(unittest.TestCase):
         windows_deps = {item["id"] for item in dependencies["windows-dev:test"]}
         self.assertTrue(any(tasks["tasks"][name]["target"]["target"] == "prepare" for name in pve_deps & windows_deps))
 
-    def test_each_scripts_part_keeps_the_prerequisites_of_the_whole_test(self):
-        result = subprocess.run(["yarn", "nx", "show", "project", "scripts", "--json"], cwd=ROOT, check=True, capture_output=True, stdin=subprocess.DEVNULL, text=True, env={**os.environ, "NX_DAEMON": "false"})
-        target = json.loads(result.stdout)["targets"]["test"]
-        self.assertEqual(target["options"]["command"], "python3 tests/run-test-list.py tests/scripts-tests.txt")
-        self.assertTrue({"test/task-graph", "test/type-checked-files"} <= set(target["dependsOn"]))
-        self.assertEqual(target["configurations"], {
-            f"ci-part-{part}": {"command": f"python3 bin/ci-test-parts.py scripts {part}"}
-            for part in range(1, len(parts.SCRIPTS_PARTS) + 1)})
+    def test_the_scripts_ci_tasks_run_each_part_and_inherited_test_once_after_preparation(self):
+        def graph(target):
+            result = subprocess.run(["yarn", "nx", "run", f"scripts:{target}", "--graph=stdout"], cwd=ROOT, check=True, capture_output=True, stdin=subprocess.DEVNULL, text=True, env={**os.environ, "NX_DAEMON": "false"})
+            return set(json.loads(result.stdout)["tasks"]["tasks"])
+
+        targets = json.loads((ROOT / "scripts/project.json").read_text())["targets"]
+        self.assertEqual(targets["test"]["options"]["command"], "python3 tests/run-test-list.py tests/scripts-tests.txt")
+        whole = graph("test") - {"scripts:test"}
+        inherited = {"scripts:test/task-graph", "scripts:test/type-checked-files"}
+        self.assertTrue(inherited <= whole)
+        ran = Counter()
+        for part in range(1, len(parts.SCRIPTS_PARTS) + 1):
+            self.assertEqual(targets[f"ci-part-{part}"]["options"]["command"], f"python3 bin/ci-test-parts.py scripts {part}")
+            tasks = graph(f"ci-part-{part}")
+            self.assertTrue(whole - inherited <= tasks, f"part {part} lacks preparation")
+            ran.update(task for task in tasks if task.startswith("scripts:"))
+        self.assertEqual(ran, Counter([*inherited, *(f"scripts:ci-part-{part}" for part in range(1, len(parts.SCRIPTS_PARTS) + 1))]))
 
     def test_real_nx_test_projects_are_assigned_once(self):
         import json
@@ -293,7 +309,7 @@ else:
                      ["yarn", "nx", "run", "resource-windows-ci:test"], ["yarn", "nx", "run", "mac-mini:test"],
                      ["yarn", "nx", "run", "pihole:test"],
                      ["yarn", "nx", "run", "firstmate-vm:test/not-python"]]
-        expected += [["yarn", "nx", "run", f"scripts:test:ci-part-{i}", "--output-style=stream"] for i in range(1, len(parts.SCRIPTS_PARTS) + 1)]
+        expected += [["yarn", "nx", "run", f"scripts:ci-part-{i}", "--output-style=stream"] for i in range(1, len(parts.SCRIPTS_PARTS) + 1)]
         remaining = calls.copy()
         for call in expected:
             self.assertIn(call, remaining)
