@@ -260,7 +260,7 @@ class ProjectAssignments(unittest.TestCase):
         # A name either starts with one of the group or does not, so the two patterns
         # select every test, new ones included, in exactly one part.
         self.assertEqual(test["configurations"]["ci-part-2"]["command"], f"jest -t '^(?!{group})' && {steps}")
-        # Each name of the group starts a describe block, so neither part is empty.
+        # The timed groups still exist. The run of both parts shows which tests execute.
         source = (ROOT / "apps/pihole/src/__tests__/deployment.test.ts").read_text()
         for name in group.split("|"):
             self.assertIn(f'describePlays("{name}', source)
