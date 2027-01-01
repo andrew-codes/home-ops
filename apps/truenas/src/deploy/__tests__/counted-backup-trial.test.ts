@@ -59,7 +59,13 @@ elif method == "cloud_backup.sync":
     kept = state["snapshots"].get(str(args[0]), [])
     if state["partialForgotten"]:
         kept = [n for n in kept if n == int(n)]
-    state["snapshots"][str(args[0])] = (kept + [state["next"]])[-state["keep"]:]
+    after = kept + [state["next"]]
+    # A retention that spares the partial backup beside the good ones.
+    # "keep" breaks the gaming-pc task alone, which runs after the failed night.
+    keep = (state["keep"] if args[0] == 3 else 4) + (state["keepsPartial"] and any(n != int(n) for n in after))
+    if state["dropsNewer"] and args[0] == 3 and len(after) > keep:
+        after = after[:1] + after[2:]
+    state["snapshots"][str(args[0])] = after[-keep:]
     if args[0] == 3:
         state["excluded"].append(task(3)["exclude"])
 elif method == "core.get_jobs":
@@ -75,6 +81,8 @@ elif method == "filesystem.stat":
         answer = {"size": os.path.getsize(args[0])}
 elif method == "filesystem.mkdir":
     os.mkdir(args[0]["path"])
+elif method == "filesystem.chown":
+    assert args[0]["uid"] == os.geteuid()
 elif method == "cloud_backup.restore":
     _, _, folder, target, options = args
     name = options["include"][0].lstrip("/")
@@ -84,7 +92,7 @@ elif method == "core.download":
     state["downloads"].append(args[1][0])
     answer = [7, f"/_download/{len(state['downloads']) - 1}?auth_token=t"]
 elif method == "system.general.config":
-    answer = {"ui_port": int(open(f"{root}/port").read())}
+    answer = {"ui_address": ["0.0.0.0"], "ui_port": int(open(f"{root}/port").read())}
 else:
     sys.exit(f"unexpected midclt call: {method}")
 json.dump(state, open(state_file, "w"))
@@ -120,7 +128,13 @@ class Download(http.server.BaseHTTPRequestHandler):
         if path.startswith("/mnt/tank/backups/"):
             self.wfile.write(b"x" * 7)
         else:
-            self.wfile.write(open(path, "rb").read())
+            broken = json.load(open(f"{root}/state.json"))["downloadBroken"]
+            self.wfile.write(b"not it" if broken else open(path, "rb").read())
+state = json.load(open(f"{root}/state.json"))
+if state["signedInAsRoot"]:
+    os.geteuid = lambda: 0
+if state["readsAnything"]:
+    os.chmod = lambda *args: None
 server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Download)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 open(f"{root}/port", "w").write(str(server.server_port))
@@ -153,7 +167,12 @@ const nas = (over: Record<string, unknown> = {}) => {
       grow: 0,
       touched: 0,
       restoredByte: "x",
-      partialForgotten: false,
+      partialForgotten: true,
+      keepsPartial: false,
+      dropsNewer: false,
+      signedInAsRoot: false,
+      readsAnything: false,
+      downloadBroken: false,
       ...over,
     }),
   )
@@ -188,17 +207,26 @@ const nas = (over: Record<string, unknown> = {}) => {
 const writes = /\.(create|update|sync|restore|mkdir)\b|^restic /m
 
 describe("the counted backup trial on the NAS", () => {
-  it("passes 5 backups and a restore, then fails the night whose partial backup takes a good one's place", () => {
+  it("uploads no dataset when a partial backup takes a good one's place", () => {
+    const result = nas({ partialForgotten: false })()
+
+    expect(result.output).toContain(
+      "TRIAL FAILED: after a partial backup 3 of the last 4 successful backups remain, among 4 snapshots",
+    )
+    expect(result.status).toBe(2)
+    expect(result.calls).not.toContain("cloud_backup.sync 3")
+    expect(result.state.snapshots["3"]).toBeUndefined()
+  }, 30_000)
+
+  it("after a failed night that held, passes 5 backups and a restore", () => {
     const run = nas()
     const first = run()
 
-    expect(first.output).toContain("its SHA-256 matches")
-    expect(first.output).toContain("Five backups: passed.")
-    expect(first.output).toContain(
-      "TRIAL FAILED: after a partial backup only 3 of the last 4 successful backups remain",
+    expect(first.output).toMatch(
+      /Failed night: the last 4 successful backups remain\.[^]*its SHA-256 matches[^]*Five backups: passed\./,
     )
-    expect(first.status).toBe(2)
-    expect(first.state.snapshots["3"]).toEqual([2, 3, 4, 5])
+    expect(first.status).toBe(0)
+    expect(first.state.snapshots["3"]).toHaveLength(4)
     // The first backup holds everything, so the later ones give prune data to delete.
     expect(first.state.excluded).toEqual([[], ...Array(4).fill(["big.vhdx"])])
     expect(first.state.tasks).toMatchObject([
@@ -219,22 +247,18 @@ describe("the counted backup trial on the NAS", () => {
     expect(first.calls + first.output).not.toContain("do-not-print")
 
     const again = run()
-    expect(again.status).toBe(2)
+    expect(again.status).toBe(0)
     expect(again.output).toContain("Five backups: passed.")
   }, 60_000)
-
-  it("passes when the last 4 good backups survive a partial one too", () => {
-    const result = nas({ partialForgotten: true })()
-
-    expect(result.output).toContain(
-      "Failed night: the last 4 successful backups remain.",
-    )
-    expect(result.status).toBe(0)
-  }, 30_000)
 
   it.each([
     ["5 stay", { keep: 5 }, "after backup 5, 5 snapshots stayed"],
     ["3 stay", { keep: 3 }, "after backup 4, 3 snapshots stayed"],
+    [
+      "another 4 than the newest stay",
+      { dropsNewer: true },
+      "after backup 5, 4 snapshots stayed, not the newest 4",
+    ],
     ["the restore has another size", { grow: 1 }, "has 8 bytes, not 7"],
     [
       "the restore has other bytes of the same size",
@@ -254,6 +278,43 @@ describe("the counted backup trial on the NAS", () => {
     },
     30_000,
   )
+
+  it("fails a failed night that leaves the partial backup beside the last 4", () => {
+    const result = nas({ partialForgotten: false, keepsPartial: true })()
+
+    expect(result.output).toContain(
+      "4 of the last 4 successful backups remain, among 5 snapshots",
+    )
+    expect(result.status).toBe(2)
+  }, 30_000)
+
+  it.each([
+    ["signed in as root", { signedInAsRoot: true }, "signed in as root"],
+    [
+      "the account can read what it may not",
+      { readsAnything: true },
+      "can still read",
+    ],
+  ])(
+    "uploads nothing when %s",
+    (_name, over, reason) => {
+      const result = nas(over)()
+
+      expect(result.output).toContain(reason)
+      expect(result.status).toBe(1)
+      expect(result.calls).not.toMatch(/cloud_backup\.(create|sync)/)
+      expect(result.calls).not.toContain("credentials.create")
+    },
+    30_000,
+  )
+
+  it("stops in the preflight when the hash download does not work", () => {
+    const result = nas({ downloadBroken: true })({ mode: "preflight" })
+
+    expect(result.output).toContain("is not the file")
+    expect(result.status).toBe(1)
+    expect(result.calls).not.toMatch(writes)
+  })
 
   const credential = {
     id: 9,
@@ -344,6 +405,7 @@ describe("the counted backup trial on the NAS", () => {
       bucket: "a-bucket",
       folder: "/gaming-pc",
       provisioned: false,
+      folders: [],
     })
     expect(result.status).toBe(0)
     expect(result.calls).not.toMatch(writes)

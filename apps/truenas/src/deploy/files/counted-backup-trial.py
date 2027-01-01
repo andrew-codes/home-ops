@@ -1,17 +1,19 @@
 #!/usr/bin/env python3
 """The counted backup trial on the NAS, run by scripts/counted-backup-trial.ts.
 
-Backs up the gaming-pc dataset 5 times with TrueNAS's restic backup (cloud_backup,
-keep_last 4) and restores one file. Then, on a few small files of its own, checks that
-a night that ends with a partial backup still leaves the last 4 successful ones. It
+Checks first, on a few small files of its own, that a night that ends with a partial
+backup still leaves the last 4 successful ones of TrueNAS's restic backup (cloud_backup,
+keep_last 4). Only then does it back up the gaming-pc dataset 5 times and restore one
+file. It
 reads its settings, secrets included, as JSON on standard input, and hands secrets to
 midclt and restic there or in the environment, never as arguments. It writes no file
 into the dataset and deletes nothing itself.
 
-With {"mode": "preflight"} it only reads, and prints where the gaming-pc dataset is
-backed up today.
+With {"mode": "preflight"} it only reads: it checks that it can make a failed night and
+read a file's hash, and prints where the gaming-pc dataset is backed up today.
 
-It exits 0 when everything held, 2 when only the failed night did not, else 1.
+It exits 0 when everything held, 2 when the failed night did not and the dataset was
+therefore not uploaded, else 1.
 """
 
 import hashlib
@@ -31,6 +33,8 @@ NAME = "Counted backup trial - gaming-pc"
 CREDENTIAL = "Backblaze B2 counted backups"
 NIGHT_FOLDER = "counted/failed-attempt-trial"
 NIGHT_NAME = "Counted backup trial - failed attempt"
+# A world-readable file of the NAS, to try the download that the restore is judged by.
+PROBE = "/etc/hosts"
 KEEP = 4
 RUNS = 5
 MAX_LISTINGS = 200
@@ -118,6 +122,42 @@ def trial_objects():
     return credentials, tasks, ours
 
 
+def exists(path):
+    # As TrueNAS sees it: this user cannot look into the health directory.
+    try:
+        midclt("filesystem.stat", path)
+    except Failed:
+        return False
+    return True
+
+
+def unprivileged():
+    # root reads every file, so it could not make a partial backup.
+    if os.geteuid() == 0:
+        raise Failed("signed in as root: the failed night needs an account that a file can refuse")
+
+
+def make_fixture(source):
+    """A few files of this user's own, one of which it can refuse itself."""
+    unprivileged()
+    if not exists(source):
+        midclt("filesystem.mkdir", {"path": source})
+        owner = {"path": source, "uid": os.geteuid(), "gid": os.getegid()}
+        midclt("filesystem.chown", owner, job=True)
+    for number in range(3):
+        with open(f"{source}/file-{number}.txt", "w") as handle:
+            handle.write(f"failed attempt trial, file {number}\n")
+    unreadable = f"{source}/file-0.txt"
+    os.chmod(unreadable, 0)
+    try:
+        open(unreadable).close()
+    except PermissionError:
+        return
+    finally:
+        os.chmod(unreadable, 0o600)
+    raise Failed(f"this user can still read {unreadable} without the permission to")
+
+
 def provision(settings):
     """The trial's credential and two tasks, made where missing. Nothing is changed
     unless everything that is there already is the trial's own and at rest."""
@@ -171,16 +211,12 @@ def provision(settings):
         if (task.get("job") or {}).get("state") in ("WAITING", "RUNNING"):
             raise Failed(f'the task "{name}" is running')
 
+    make_fixture(settings["nightSource"])
     if credentials:
         credential_id = credentials[0]["id"]
     else:
         payload = {"name": CREDENTIAL, "provider": provider}
         credential_id = midclt("cloudsync.credentials.create", secret=payload)["id"]
-    if not os.path.isdir(settings["nightSource"]):
-        os.makedirs(settings["nightSource"])
-    for number in range(3):
-        with open(f'{settings["nightSource"]}/file-{number}.txt', "w") as handle:
-            handle.write(f"failed attempt trial, file {number}\n")
     ids = {}
     for name, want in wanted.items():
         if name in ours:
@@ -263,11 +299,15 @@ def seconds(value):
 def sha256(path):
     """Of the file's content, read by TrueNAS itself, which may read every file."""
     _, url = midclt("core.download", "filesystem.get", [path], "counted-backup-trial")
-    port = midclt("system.general.config")["ui_port"]
-    # The NAS's own web server on the loopback address, whose certificate names another host.
+    web = midclt("system.general.config")
+    host = web["ui_address"][0]
+    if host == "0.0.0.0":
+        host = "127.0.0.1"
+    # The NAS's own web server, whose certificate names another host.
     context = ssl._create_unverified_context()
     digest = hashlib.sha256()
-    with urllib.request.urlopen(f"http://127.0.0.1:{port}{url}", context=context) as response:
+    url = f"http://{host}:{web['ui_port']}{url}"
+    with urllib.request.urlopen(url, context=context, timeout=60) as response:
         for block in iter(lambda: response.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
@@ -285,7 +325,7 @@ def unchanged(chosen):
 def restore(task_id, snapshot_id, chosen, directory):
     target = f"{directory}/restore-{int(time.time())}"
     for path in (directory, target):
-        if not os.path.isdir(path):
+        if not exists(path):
             midclt("filesystem.mkdir", {"path": path})
     folder, name = posixpath.split(chosen["path"])
     midclt(
@@ -342,7 +382,10 @@ def failed_night(task_id, settings):
     good = [backup(task_id, number) for number in range(1, KEEP + 1)]
     before = snapshots(task_id)
     partial_backup(settings)
-    partial = [i for i in snapshots(task_id) if i not in before]
+    failed = snapshots(task_id)
+    if not set(good) <= set(failed):
+        raise NightLost("the partial backup removed a successful one")
+    partial = [i for i in failed if i not in before]
     if len(partial) != 1:
         raise Failed(f"the partial backup added {len(partial)} snapshots, not 1")
     midclt("cloud_backup.sync", task_id, job=True)
@@ -350,15 +393,17 @@ def failed_night(task_id, settings):
     newest = [i for i in after if i not in before + partial]
     wanted = (good + newest)[-KEEP:]
     held = sum(i in after for i in wanted)
-    if len(newest) != 1 or held != KEEP:
+    if len(newest) != 1 or set(after) != set(wanted):
         raise NightLost(
-            f"after a partial backup only {held} of the last {KEEP} successful backups remain"
+            f"after a partial backup {held} of the last {KEEP} successful backups remain, "
+            f"among {len(after)} snapshots"
         )
     say(f"Failed night: the last {KEEP} successful backups remain.")
 
 
 def trial(settings):
     ids = provision(settings)
+    failed_night(ids[NIGHT_NAME], settings)
     task_id = ids[NAME]
     first = backup(task_id, 1)
     files = files_in(task_id, first)
@@ -372,7 +417,6 @@ def trial(settings):
     finally:
         midclt("cloud_backup.update", task_id, {"exclude": []})
     say("Five backups: passed.")
-    failed_night(ids[NIGHT_NAME], settings)
 
 
 def main():
@@ -380,9 +424,14 @@ def main():
     secrets.extend(settings[k] for k in ("key", "password") if k in settings)
     try:
         if settings.get("mode") == "preflight":
+            unprivileged()
+            with open(PROBE, "rb") as handle:
+                if sha256(PROBE) != hashlib.sha256(handle.read()).hexdigest():
+                    raise Failed(f"TrueNAS's download of {PROBE} is not the file")
             sync = gaming_pc_sync()
             credentials, _, ours = trial_objects()
-            say(json.dumps({**sync, "provisioned": bool(credentials or ours)}))
+            folders = [t["attributes"].get("folder", "").strip("/") for t in ours.values()]
+            say(json.dumps({**sync, "provisioned": bool(credentials or ours), "folders": folders}))
         else:
             trial(settings)
     except NightLost as error:

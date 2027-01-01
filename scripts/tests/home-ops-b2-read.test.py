@@ -249,6 +249,13 @@ class ReadTest(unittest.TestCase):
         self.assertIsNone(failure)
         self.assertEqual([row[0] for row in self.rows(output)], [pack['fileName']])
 
+    def test_downloads_nothing_from_the_counted_trial(self):
+        pack = version('counted/gaming-pc-trial/data/ab/pack', 'pack', NIGHT)
+        world = World([pack])
+        _, failure = self.run_job(world, 'download:' + pack['fileId'])
+        self.assertIn('none of the sync folders', failure)
+        self.assertNotIn('b2_download_file_by_id', world.calls)
+
     def test_compares_a_current_files_download_with_its_listed_sha1(self):
         output, failure = self.run_job(World([CURRENT, OLDER]), 'download:' + CURRENT['fileId'])
         self.assertIsNone(failure)

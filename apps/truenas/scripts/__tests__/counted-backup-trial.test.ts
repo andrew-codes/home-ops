@@ -30,6 +30,11 @@ const world = () => ({
   signs: true,
   preflight: 0,
   provisioned: false,
+  // The trial folders the NAS has a task for, and those the bucket holds files in.
+  folders: [] as string[],
+  occupied: [] as string[],
+  createAnswers: true,
+  listed: true,
   nasStatus: 0,
   prunes: true,
 })
@@ -75,21 +80,39 @@ const ports = (w: World): TrialPorts => ({
     if (name === "b2_list_buckets") {
       return json({ buckets: [{ bucketId: "bucket-id" }] })
     }
-    if (name === "b2_list_keys") return json({ keys: w.leftKeys })
+    if (name === "b2_list_keys") {
+      return json({
+        keys: w.leftKeys.map((k) => ({ ...k, applicationKeyId: newId })),
+      })
+    }
     if (name === "b2_create_key") {
       w.created = body
-      w.leftKeys.push({ keyName: body.keyName })
+      if (w.listed) w.leftKeys.push({ keyName: body.keyName })
+      if (!w.createAnswers) return new Response("{}", { status: 500 })
       return json({ applicationKeyId: newId, applicationKey: secrets[1] })
     }
     if (name === "b2_delete_key") {
       w.deleted.push(body.applicationKeyId)
       return json({})
     }
+    if (body.maxFileCount === 1) {
+      return json({
+        files: w.occupied.includes(body.prefix)
+          ? [{ fileName: `${body.prefix}config`, action: "upload" }]
+          : [],
+      })
+    }
     return json({
+      // Newest first, as Backblaze lists them: each pack was uploaded again
+      // after the delete that hid its first upload.
       files: w.hidden.flatMap((pack) =>
-        ["hide", "upload"].map((action) => ({
+        [
+          ["upload", "again"],
+          ["hide", "hide"],
+          ["upload", "upload"],
+        ].map(([action, id]) => ({
           fileName: `${body.prefix}${pack}`,
-          fileId: `${action}-of-${pack}`,
+          fileId: `${id}-of-${pack}`,
           action,
         })),
       ),
@@ -127,7 +150,11 @@ const ports = (w: World): TrialPorts => ({
     if (preflight) {
       return {
         status: w.preflight,
-        stdout: JSON.stringify({ bucket, provisioned: w.provisioned }),
+        stdout: JSON.stringify({
+          bucket,
+          provisioned: w.provisioned,
+          folders: w.folders,
+        }),
       }
     }
     w.inputs.push(settings)
@@ -252,12 +279,40 @@ describe("nx run truenas:counted-backup-trial", () => {
   })
 
   it.each([
+    ["is listed, and deletes it", true, /is deleted again/, [newId]],
+    ["is not listed yet", false, /Do not run this again/, []],
+  ])(
+    "reconciles a key that Backblaze does not answer for when it %s",
+    async (_name, listed, reason, deleted) => {
+      const w = { ...world(), createAnswers: false, listed }
+
+      await expect(trial(w)).rejects.toThrow(reason)
+      expect(w.deleted).toEqual(deleted)
+      expect(w.inputs).toEqual([])
+    },
+  )
+
+  it.each(["gaming-pc-trial", "failed-attempt-trial"])(
+    "leaves a %s folder that already holds files alone",
+    async (name) => {
+      const w = { ...world(), occupied: [`counted/${name}/`] }
+
+      await expect(trial(w)).rejects.toThrow("already holds files")
+      expect(w.inputs).toEqual([])
+
+      w.folders = [`counted/${name}`]
+      await trial(w)
+      expect(w.inputs).toHaveLength(1)
+    },
+  )
+
+  it.each([
     ["the run on the NAS fails", { nasStatus: 1 }, "exited 1"],
     ["prune deletes nothing", { prunes: false }, "no data that prune deleted"],
     [
       "only the failed night fails",
       { nasStatus: 2 },
-      "takes the place of a successful one",
+      "does not leave exactly the last 4",
     ],
   ])("fails when %s", async (_name, over, reason) => {
     await expect(trial({ ...world(), ...over })).rejects.toThrow(reason)

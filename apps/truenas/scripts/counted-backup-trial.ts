@@ -15,6 +15,7 @@ import {
   nasLogin,
   parsed,
   realPorts,
+  removeUnanswered,
   sshOptions,
   type Account,
   type Key,
@@ -33,7 +34,12 @@ import {
 
 const itemTitle = "truenas-counted-backups"
 const prefix = "counted/"
-const trialData = `${prefix}gaming-pc-trial/data/`
+// The folders the NAS script's two tasks upload to.
+const trialFolders = [
+  `${prefix}gaming-pc-trial`,
+  `${prefix}failed-attempt-trial`,
+]
+const trialData = `${trialFolders[0]}/data/`
 // listAllBucketNames: TrueNAS lists the buckets before it uses one.
 const capabilities = [
   "deleteFiles",
@@ -192,14 +198,24 @@ const newSecrets = async (
   } while (next)
   const keyName = `${keyNamePrefix}${randomBytes(4).toString("hex")}`
   logger.info(`Creating a key named ${keyName}.`)
-  const made = await call(withPorts, admin, "b2_create_key", {
-    accountId: admin.accountId,
-    keyName,
-    capabilities,
-    bucketIds: [buckets[0].bucketId],
-    namePrefix: prefix,
-  })
-  const key = { id: made.applicationKeyId, key: made.applicationKey }
+  let key: { id: string; key: string }
+  try {
+    const made = await call(withPorts, admin, "b2_create_key", {
+      accountId: admin.accountId,
+      keyName,
+      capabilities,
+      bucketIds: [buckets[0].bucketId],
+      namePrefix: prefix,
+    })
+    if (!made.applicationKeyId || !made.applicationKey) {
+      throw new Error("Backblaze's answer to b2_create_key is not complete.")
+    }
+    key = { id: made.applicationKeyId, key: made.applicationKey }
+  } catch (error: any) {
+    throw new Error(
+      `${error.message} ${await removeUnanswered(withPorts, admin, keyName)}`,
+    )
+  }
   const password = randomBytes(32).toString("base64url")
   // Saved before anything is written with it. Through cat, so that op reads a pipe.
   const saved = trial.run(
@@ -236,37 +252,47 @@ const newSecrets = async (
   return kept
 }
 
-/** The trial's data packs Backblaze holds as deleted (hidden), each with its stored version. */
-const deletedPacks = async (
+const listVersions = (
   trial: TrialPorts,
   { account }: Stored,
+  query: Record<string, unknown>,
+) =>
+  call({ ...realPorts, ...trial }, account, "b2_list_file_versions", {
+    bucketId: account.buckets![0].id,
+    ...query,
+  })
+
+/**
+ * The versions of the trial's data packs that a delete has hidden, by file ID, each
+ * with its name. Backblaze lists a name's versions newest first, so a hide marker
+ * hid the upload listed next.
+ */
+const hiddenPacks = async (
+  trial: TrialPorts,
+  stored: Stored,
 ): Promise<Map<string, string>> => {
   const files: any[] = []
   let next: { startFileName?: string; startFileId?: string } = {}
   do {
-    const page = await call(
-      { ...realPorts, ...trial },
-      account,
-      "b2_list_file_versions",
-      {
-        bucketId: account.buckets![0].id,
-        prefix: trialData,
-        maxFileCount: 1000,
-        ...next,
-      },
-    )
+    const page = await listVersions(trial, stored, {
+      prefix: trialData,
+      maxFileCount: 1000,
+      ...next,
+    })
     files.push(...page.files)
     next = page.nextFileName
       ? { startFileName: page.nextFileName, startFileId: page.nextFileId }
       : {}
   } while (next.startFileName)
-  const hidden = new Set(
-    files.filter((f) => f.action === "hide").map((f) => f.fileName),
-  )
   return new Map(
-    files
-      .filter((f) => f.action === "upload" && hidden.has(f.fileName))
-      .map((f) => [f.fileName, f.fileId]),
+    files.flatMap((file, i) => {
+      const older = files[i + 1]
+      return file.action === "hide" &&
+        older?.action === "upload" &&
+        older.fileName === file.fileName
+        ? [[older.fileId, older.fileName] as const]
+        : []
+    }),
   )
 }
 
@@ -323,7 +349,7 @@ const run = async (
       `Nothing changed: the preflight on the NAS exited ${preflight.status}. ${preflight.stdout.trim()}`,
     )
   }
-  const { bucket, provisioned } = parsed("The NAS", preflight.stdout)
+  const { bucket, provisioned, folders } = parsed("The NAS", preflight.stdout)
   let stored = await savedSecrets(trial, vault, bucket)
   if (!stored) {
     if (provisioned) {
@@ -339,7 +365,21 @@ const run = async (
   )?.[1]
   if (!region) throw new Error("Backblaze named no S3 address of its own.")
 
-  const before = await deletedPacks(trial, stored)
+  // Restic would take over, and prune, whatever a folder already holds. Only the
+  // NAS's own task for it shows that the trial wrote that.
+  for (const folder of trialFolders) {
+    const { files } = await listVersions(trial, stored, {
+      prefix: `${folder}/`,
+      maxFileCount: 1,
+    })
+    if (files.length > 0 && !folders.includes(folder)) {
+      throw new Error(
+        `Nothing on the NAS was changed: the bucket already holds files under ${folder}/ and the NAS has no trial task for it.`,
+      )
+    }
+  }
+
+  const before = await hiddenPacks(trial, stored)
   const { status } = await nas(
     {
       bucket,
@@ -349,19 +389,25 @@ const run = async (
       key: stored.key.key,
       password: stored.password,
       restoreDir: `${healthDir}/counted-backup-trial`,
-      nightSource: `${healthDir}/counted-backup-trial/failed-attempt-source`,
+      // In the pool's root, which the signed-in user can pass through. The
+      // health directory lets in root alone.
+      nightSource: "/mnt/tank/counted-backup-trial-fixture",
     },
     false,
   )
   const fallback = "The 3-day version limit stays the method."
-  // 2: the five backups held and only the failed night did not, so prune is still read.
-  if (status !== 0 && status !== 2) {
+  if (status === 2) {
+    throw new Error(
+      `TRIAL FAILED: a failed night does not leave exactly the last 4 successful backups, so the gaming-pc dataset was not uploaded. ${fallback}`,
+    )
+  }
+  if (status !== 0) {
     throw new Error(
       `TRIAL FAILED: the run on the NAS exited ${status}. ${fallback}`,
     )
   }
-  const deleted = [...(await deletedPacks(trial, stored))].filter(
-    ([name]) => !before.has(name),
+  const deleted = [...(await hiddenPacks(trial, stored))].filter(
+    ([id]) => !before.has(id),
   )
   if (deleted.length < 1) {
     throw new Error(
@@ -369,13 +415,8 @@ const run = async (
     )
   }
   logger.info(
-    `Prune: this run hid ${deleted.length} data pack(s). Their bytes stay stored until Backblaze removes them, three days later:\n${deleted.map(([name, id]) => `${name} ${id}`).join("\n")}`,
+    `Prune: this run hid ${deleted.length} data pack(s). Their bytes stay stored until Backblaze removes them, three days later:\n${deleted.map(([id, name]) => `${name} ${id}`).join("\n")}`,
   )
-  if (status === 2) {
-    throw new Error(
-      `TRIAL FAILED: a partial backup takes the place of a successful one. ${fallback}`,
-    )
-  }
   logger.info(
     "TRIAL PASSED. That the pruned packs are gone from Backblaze is still to be read, after three days.",
   )

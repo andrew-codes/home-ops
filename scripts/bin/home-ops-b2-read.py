@@ -31,8 +31,10 @@ BUCKET = 'smith-simms-family-truenas'
 # The job's entry names these; the launcher hands them over.
 KEY_ID = 'HOME_OPS_KEPT_B2_KEY_ID'
 KEY = 'HOME_OPS_KEPT_B2_KEY'
-# The folders of the five cloud sync tasks, and of the counted backup trial.
-FOLDERS = ('backup-home-assistant', 'gaming-pc', 'tank-replicas', 'tm-mba-13', 'tm-mbp-14', 'counted/gaming-pc-trial')
+# The folders of the five cloud sync tasks.
+FOLDERS = ('backup-home-assistant', 'gaming-pc', 'tank-replicas', 'tm-mba-13', 'tm-mbp-14')
+# The counted backup trial's folder, whose versions are listed and never downloaded.
+LIST_ONLY = ('counted/gaming-pc-trial',)
 # The rights the modes need, and the further ones Backblaze's website gives a Read Only key on one bucket. A key with
 # any other right is not used: listAllBucketNames and listKeys reach past the bucket even on such a key.
 NEEDED = {'listBuckets', 'listFiles', 'readFiles'}
@@ -304,10 +306,10 @@ def print_restore(bucket):
 def run(request):
     mode, *rest = request.split(':')
     if not (mode in ('rule', 'restore') and not rest
-            or mode == 'list' and len(rest) in (1, 2) and rest[0] in FOLDERS
+            or mode == 'list' and len(rest) in (1, 2) and rest[0] in FOLDERS + LIST_ONLY
             or mode == 'download' and len(rest) == 1 and rest[0]):
         raise Refused('HOME_OPS_B2_REQUEST is rule, restore, list:<folder>[:<cursor>] or download:<file id>; the '
-                      'folders are ' + ', '.join(FOLDERS))
+                      'folders are ' + ', '.join(FOLDERS + LIST_ONLY))
     bucket = Bucket(os.environ[KEY_ID], os.environ[KEY])
     if mode == 'rule':
         print_rule(bucket)

@@ -973,6 +973,7 @@ export {
   nasLogin,
   parsed,
   realPorts,
+  removeUnanswered,
   sshOptions,
 }
 export type { Account, Key, Ports, Run }
