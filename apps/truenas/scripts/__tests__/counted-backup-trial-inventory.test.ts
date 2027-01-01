@@ -1,0 +1,170 @@
+// Source: the choice to verify ownership first and remove only confirmed leftovers
+// of the counted backup trial.
+const info = jest.fn()
+jest.mock("@ha/logger", () => ({ logger: { info } }))
+jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
+jest.mock("@ha/ssh-public-keys", () => ({
+  savedHost: async () => ({ machine: "truenas", address: "192.0.2.5" }),
+  withHostKeyPin: async (_hosts: unknown, use: any) =>
+    use({ ownConnectionArgs: ["-o", "ControlPath=none"], sshArgs: [] }),
+}))
+
+import run, { type InventoryPorts } from "../counted-backup-trial-inventory"
+
+const keyName = "smith-simms-truenas-counted-2cb8798c"
+const keyId = "004aaaaaaaaaaaa0000000016"
+const secrets = ["secret-admin", "secret-key", "secret-restic"]
+const night = "counted/failed-attempt-trial"
+
+/** `broken` names the outside call that fails, by its number. */
+const world = (broken = 0) => {
+  const calls: string[] = []
+  let count = 0
+  const call = (what: string) => {
+    calls.push(what)
+    return ++count === broken
+  }
+  const ports: InventoryPorts = {
+    fetch: async (input: any) => {
+      const name = String(input).split("/").pop()!
+      const failed = call(name)
+      const answers: Record<string, unknown> = {
+        b2_authorize_account: {
+          accountId: "account",
+          authorizationToken: "token",
+          apiInfo: {
+            storageApi: {
+              apiUrl: "https://api004.backblazeb2.com",
+              allowed: { capabilities: [], buckets: null, namePrefix: null },
+            },
+          },
+        },
+        b2_list_buckets: {
+          buckets: [{ bucketId: "b", lifecycleRules: ["three days"] }],
+        },
+        b2_list_keys: {
+          keys: [
+            { keyName, applicationKeyId: keyId, bucketIds: ["b"] },
+            { keyName: "another", applicationKeyId: "other" },
+          ],
+        },
+        b2_list_file_versions: {
+          files: ["config", "notes.txt"].map((file) => ({
+            fileName: `${night}/${file}`,
+            fileId: file,
+            action: "upload",
+            contentLength: 1,
+            uploadTimestamp: 0,
+          })),
+        },
+      }
+      if (!(name in answers)) throw new Error(`unexpected ${name}`)
+      return new Response(
+        failed ? secrets.join() : JSON.stringify(answers[name]),
+        { status: failed ? 500 : 200 },
+      )
+    },
+    run: (command, args) => {
+      const verb = `${command} ${args[0]} ${args[1]}`
+      const failed = call(verb)
+      const answers: Record<string, unknown> = {
+        "op account get": { id: "the-account" },
+        "op vault get": { id: "the-vault" },
+        "op item list": [
+          { id: "a", title: "truenas-counted-backups", version: 1 },
+          { id: "c", title: "truenas" },
+        ],
+        "op item get": {
+          fields: (args[2] === "a"
+            ? [
+                ["s3-key-id", keyId],
+                ["s3-key", secrets[1]],
+                ["restic-password", secrets[2]],
+              ]
+            : [
+                ["key-id", "000id"],
+                ["password", secrets[0]],
+              ]
+          ).map(([label, value]) => ({ label, value })),
+        },
+      }
+      if (command === "op" && !(verb in answers)) {
+        throw new Error(`unexpected ${verb}`)
+      }
+      return {
+        status: failed ? 1 : 0,
+        stdout: failed ? secrets.join() : JSON.stringify(answers[verb]),
+        stderr: failed ? secrets.join() : "",
+      }
+    },
+    nas: () => {
+      const failed = call("nas")
+      // A run that ignored the status would take this for the answer.
+      return {
+        status: failed ? 1 : 0,
+        stdout: JSON.stringify({ repository: { files: ["config"] } }),
+      }
+    },
+  }
+  return { calls, ports }
+}
+
+const configurationApi = { get: async () => "ssh-ed25519 AAAA" } as any
+
+describe("the counted backup trial's inventory", () => {
+  beforeEach(() => {
+    process.env.OP_VAULT = "home-ops"
+    info.mockClear()
+  })
+
+  const inventory = (ports: InventoryPorts) =>
+    run(configurationApi, undefined, undefined, ports)
+
+  it("prints what ties each thing to the trial, and no secret", async () => {
+    const { ports } = world()
+    await inventory(ports)
+
+    const found = JSON.parse(info.mock.calls[0][0])
+    expect(found.onePassword.items.map((i: any) => i.id)).toEqual(["a"])
+    expect(found.backblaze.keys).toEqual([
+      expect.objectContaining({ isSavedId: true, onlyThisBucket: true }),
+    ])
+    expect(
+      found.backblaze.versions.map((v: any) => [v.id, v.heldByRepository]),
+    ).toEqual([
+      ["config", true],
+      ["notes.txt", false],
+    ])
+    const said = info.mock.calls.join()
+    for (const secret of [...secrets, keyId]) {
+      expect(said).not.toContain(secret)
+    }
+    expect(info).toHaveBeenLastCalledWith("NOTHING WAS CHANGED.")
+  })
+
+  // Bounded check: every outside call of a run, failing in turn.
+  it("only reads and prints no secret, whichever call fails", async () => {
+    const all = world()
+    await inventory(all.ports)
+    for (let broken = 1; broken <= all.calls.length; broken++) {
+      info.mockClear()
+      const { calls, ports } = world(broken)
+
+      const error = await inventory(ports).then(
+        () => {
+          throw new Error(`call ${broken} failed and the run went on`)
+        },
+        (failed: Error) => failed.message,
+      )
+
+      for (const secret of secrets) {
+        expect(error + info.mock.calls.join()).not.toContain(secret)
+      }
+      // The stand-ins throw on any call that is not one of these reads.
+      expect(calls).toEqual(all.calls.slice(0, calls.length))
+    }
+    expect(
+      all.calls.filter((c) => /delete|create|edit|update/.test(c)),
+    ).toEqual([])
+  })
+})
