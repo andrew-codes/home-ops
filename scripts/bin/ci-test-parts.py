@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shlex
 import subprocess
 import sys
@@ -90,11 +91,12 @@ def words(command):
 def invoked(command):
     """The files under tests/ a command runs, for the forms the scripts tests use; none for any other."""
     line = words(command)
-    # unittest discovery names a file directly in tests/: it does not look into a folder that is not a package.
+    # unittest discovery imports a file directly in tests/ whose name is a module name, and no other.
     if line[:-1] == ["python3", "-m", "unittest", "discover", "-s", "tests", "-p"]:
-        return {f"tests/{line[-1]}"}
+        return {f"tests/{line[-1]}"} if re.fullmatch(r"(?i)[_a-z]\w*\.py", line[-1]) else set()
+    # Only the one-file form: a longer line may go on to name paths Node never runs.
     if line[:2] == ["node", "--test"]:
-        return set(line[2:])
+        return set(line[2:]) if len(line) == 3 else set()
     if line[:1] == ["python3"]:
         return set(line[1:2])
     return set(line[:1])

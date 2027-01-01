@@ -131,13 +131,14 @@ class ScriptsAssignments(unittest.TestCase):
 
     def test_every_set_of_test_files_fails_exactly_when_one_would_not_run(self):
         commands = ["./tests/listed.test.sh", "python3 -m unittest discover -s tests -p test_named.py", "python3 tests/direct.test.py",
-                    "echo tests/echoed.test.sh"]
-        targets = ["node --test ./tests/target.test.mjs"]
+                    "echo tests/echoed.test.sh", "python3 -m unittest discover -s tests -p test-dashed.py"]
+        targets = ["node --test ./tests/target.test.mjs", "node --test ./tests/first.mjs; echo tests/trailing.test.mjs"]
         run = ["tests/listed.test.sh", "tests/test_named.py", "tests/direct.test.py", "tests/target.test.mjs",
                "tests/auto-new.test.sh", "tests/helper-container.py", "tests/wait.sh"]
         unrun = ["tests/new.test.sh", "tests/test_new.py", "tests/listed.test.sh.test.py", "tests/nested/listed.test.sh",
                  "tests/named.py.test.mjs", "tests/direct.test.p",
-                 "tests/fixtures/test_named.py", "tests/echoed.test.sh"]
+                 "tests/fixtures/test_named.py", "tests/echoed.test.sh",
+                 "tests/test-dashed.py", "tests/trailing.test.mjs"]
         every = run + unrun
         for size in range(len(every) + 1):
             for files in itertools.combinations(every, size):
