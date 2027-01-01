@@ -110,11 +110,11 @@ defines the VM, Ansible sets up the guest.
 ## Memory budget
 
 `pve-next` has 123.5 GiB. Grafana shows windows-dev pinned at its configured memory by GPU passthrough; the host
-takes about 6.3 GiB and the two containers about 5 GiB. The 85% memory target was set on Dec 30. In the 42
-one-minute readings after the change, used memory stayed above 80% and peaked at 83%, while Proxmox continued
-giving memory out. firstmate grew from 33.5 GiB to 47.9 GiB of its 48 GiB maximum, and windows-dev reached 32 GiB.
-At least 21.0 GiB remained available, swap did not grow, and guest memory pressure was 0. These readings show a
-limit above 83%, not the exact 85%; no memory return at 85% was observed.
+takes about 6.3 GiB and the two containers about 5 GiB. The 85% memory target was set on Dec 30. The limit
+acts at 85%: from Dec 30 to the morning of Jan 1, used memory was above 85% for 137 minutes in total and peaked at
+89.9%. In about nine of ten readings above 85%, the combined balloon allocation of firstmate and windows-dev went
+down, and in none did it go up by more than 0.02 GiB. At the peak, 12.5 GiB
+remained available, and swap did not grow.
 
 | Claim                           | GiB         |
 | ------------------------------- | ----------- |
@@ -126,9 +126,9 @@ limit above 83%, not the exact 85%; no memory return at 85% was observed.
 | **Total**                       | **115.3**   |
 | **Below 123.5 by**              | **about 8** |
 
-The configured maximums now fit on `pve-next`. The target is configured to 85%, but these readings show a limit
-above 83%, not the exact 85%; no memory return at 85% was observed. windows-dev's 32 GiB floor means it keeps all
-its memory. The measurements are in windows-dev's [Room on `pve-next`](../windows-dev/README.md#room-on-pve-next).
+The configured maximums now fit on `pve-next`. Since the 32 GiB floor was applied on Dec 31, windows-dev has
+kept all its memory, so the memory taken back above 85% came from firstmate. The measurements
+are in windows-dev's [Room on `pve-next`](../windows-dev/README.md#room-on-pve-next).
 Without k8s-main on `pve-next`, the host's own use and the other claims add up to 91.3 GiB.
 
 `pve-prepare.yml` is stricter on purpose: it adds the **configured maximum** of every running guest

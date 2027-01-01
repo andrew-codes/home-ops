@@ -6,8 +6,8 @@ itself from the Windows 11 and virtio-win ISOs that are already on the `nas-iso`
 
 **The VM exists and is running** on `pve-next` (VM 30000). It was built with 48 GiB of memory and 16 cores, and
 ran with 32 GiB from 2026-12-14. The 48 GiB and 32-core declaration made on 2026-12-22 was never applied; the
-running VM still has 32 GiB and 16 cores. The declaration now matches that running size and sets a 32 GiB
-balloon floor; that floor takes effect when `finish-install` applies the declaration. On `pve-next`,
+declaration now matches the running 32 GiB and 16 cores and sets a 32 GiB balloon floor. `finish-install` applied
+that floor on 2026-12-31 without a restart. On `pve-next`,
 `qm config 30000 --current` shows what the running VM has, and
 [Changing a setting of the VM](#changing-a-setting-of-the-vm) says how a new value reaches it. The parts that were
 never checked on the real host are listed in [Not verified](#not-verified).
@@ -106,8 +106,18 @@ running maximum rather than increasing it to the un-applied 48 GiB declaration f
 
 ### Room on `pve-next`
 
-`pve-next` has 123.5 GiB and 8 GiB of swap. The measurements below are from Grafana on Dec 20 to Dec 30,
-while windows-dev ran with 32 GiB and 16 cores. The host used 98.8 GiB most of the time and 107.6 GiB at its busiest. Its memory target was 80% for the earlier measurements; the target was changed to 85% on Dec 30. In the 42 one-minute readings after the change, used memory stayed above 80% and peaked at 83%, while Proxmox continued giving memory out. firstmate grew from 33.5 GiB to 47.9 GiB of its 48 GiB maximum, and windows-dev reached 32 GiB. At least 21.0 GiB remained available, swap did not grow, and guest memory pressure was 0. These readings show a limit above 83%, not the exact 85%; no memory return at 85% was observed.
+`pve-next` has 123.5 GiB and 8 GiB of swap. The earlier measurements below are from Grafana on Dec 20 to Dec 30,
+while windows-dev ran with 32 GiB and 16 cores. In that period the host used 98.8 GiB most of the time and 107.6 GiB at its busiest. Its memory target was 80% for the earlier measurements; the target was changed to 85% on Dec 30.
+
+The limit acts at 85%. From the afternoon of Dec 30 to the morning of Jan 1, used memory was above 85% in 823
+ten-second readings (137 minutes in total) and peaked at 89.9%. Between two readings, the combined balloon allocation
+of firstmate and windows-dev fell by more than 0.02 GiB in 734 of the 822 readings that have a following reading,
+stayed within 0.02 GiB in 88, and rose by more than 0.02 GiB in none. The last reading has no following reading to compare. At the peak,
+12.5 GiB remained available.
+
+In the day after the 32 GiB floor was applied (Dec 31 to Jan 1), windows-dev kept all 32 GiB in every reading. The
+host used 80% to 88.5% of its memory, always had at least 14.2 GiB available, and its swap use stayed at 156 MiB.
+firstmate gave the memory back: it went from 48 GiB to 44.6 GiB at the lowest and grew again.
 
 The windows-dev guest's memory stayed pinned at about 32.3 GiB on the host even while Proxmox requested up to
 8 GiB from Windows. That request only reduced guest free memory; it did not give memory back to `pve-next`.
@@ -843,12 +853,11 @@ run on windows-dev or its host:
 - **[Trim](#trim).** The steps, `deploy-trim`, `verify` and the trim by hand have run only against stand-ins. Also
   not tried: whether `Optimize-Volume -ReTrim` sends anything while delete notifications are off, which is why the
   trim by hand turns them on around it.
-- **32 GiB and 16 cores with a 32 GiB balloon floor.** Declared in `provision.tf` after the 2026-12-30 decision.
-  Nobody has recorded applying the floor change with `finish-install` or confirmed in Grafana that Windows gives no
-  memory back.
-- **`provision` and `finish-install` as they are now.** Both last ran on Dec 11, 2026. Added since then: the
-  check that the host offers nested virtualization, the stop when the shared state does not hold the VM, and an
-  apply that leaves the running VM alone.
+- **`provision` and `finish-install` as they are now.** `provision` last ran on Dec 11, 2026. Added since then: the
+  check that the host offers nested virtualization and the stop when the shared state does not hold the VM.
+  `finish-install` ran on Dec 31, 2026 and left the running VM alone. Since then both got the check of the node's
+  SSH host key, and `finish-install` the wait for the Reboot that saves the guest's key. Nobody has recorded a run of
+  those steps.
 - **The first sign-in as it is now.** Windows was installed with an earlier answer file. SSH first and then the
   guest tools, as two commands of their own, have not run in a Windows setup.
 - **The automatic sign-in at boot.** `deploy` sets it up, but nobody has recorded a restart of the VM since then.
