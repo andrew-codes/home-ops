@@ -30,6 +30,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent / "fixtures"))
 import docker_platform  # noqa: E402
@@ -293,6 +294,14 @@ class Stack:
         with urllib.request.urlopen(url, timeout=30) as answer:
             body = answer.read().decode()
         return body if path == "/health" else json.loads(body)
+
+    def flush(self):
+        """Makes everything written so far searchable.
+
+        The store drops its cached answers of "no series" only when this publishes new index rows, not when its own
+        flusher got to them first, so read nothing between the write and this."""
+        with urllib.request.urlopen(self.query_url + "/internal/force_flush", timeout=30) as answer:
+            answer.read()
 
     def post(self, signal, body):
         """What Infinitary does: one OTLP/HTTP JSON body to the loopback address, from inside the same host."""
@@ -1075,12 +1084,28 @@ def write_snapshots(stack, families, series, times, origin, extra=(), unmarked=(
 
 
 def wait_for_samples(stack, counts):
+    # The store keeps an index for each month and caches "no series" in each for about 10 seconds. A read before the samples
+    # are searchable can leave that answer in one month's index after the other month's has let the count below pass.
+    stack.flush()
     # Older partitions become searchable after newer ones, and a long query read before then caches a short answer.
     stack.wait_for(
         lambda: all(stack.query(f"sum(count_over_time({name}[800d]))") == {(): float(count)} for name, count in counts.items()),
         "every sample to be readable",
         seconds=120,
     )
+
+
+class WaitForSamplesTests(unittest.TestCase):
+    """HOO-1642: a read before the flush can leave a month answering "no series" after the wait is over.
+
+    The store is a stand-in: the real one shows this only when its timers and flushers happen to line up."""
+
+    def test_the_store_is_flushed_before_its_first_read(self):
+        stack = mock.Mock(spec=Stack)
+        stack.wait_for.side_effect = lambda condition, what, seconds: condition()
+        stack.query.return_value = {(): 2.0}
+        wait_for_samples(stack, {MARKER: 2})
+        self.assertEqual([name for name, _, _ in stack.method_calls], ["flush", "wait_for", "query"])
 
 
 @unittest.skipUnless(docker_usable(), "docker is needed")
