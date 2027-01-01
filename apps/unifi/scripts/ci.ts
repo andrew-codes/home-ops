@@ -5,10 +5,11 @@ import { withUnifiSession } from "@ha/unifi-client"
 import { parseCiSources, parseNodePort } from "../src/ci/config"
 import type { Mode } from "../src/ci/run"
 import { run as runCi } from "../src/ci/run"
+import { nodeReach } from "../src/ci/wake"
 import { APPLY_ENV, MACBOOK_ENV, NODE_PORT_ENV } from "../src/ci/settings"
 import { pinnedRouter } from "../src/pinnedRouter"
 
-type CiOptions = { mode?: string }
+type CiOptions = { mode?: string; out?: (line: string) => void }
 
 const MODES: Mode[] = ["probe", "plan", "apply", "verify"]
 
@@ -34,8 +35,9 @@ const requireValue = async (
 }
 
 /**
- * The CI network on the UDM, run by the captain from Andrew's MacBook Pro with
- * his own UniFi login.
+ * The CI network on the UDM. Writes are run from Andrew's MacBook Pro with a
+ * personal UniFi login. The read-only modes also run as jobs on firstmate, and
+ * windows-ci:probe runs verify before it probes.
  *
  *   yarn nx run unifi:ci-probe    read-only: whether the VLAN is free, the new node's port
  *   yarn nx run unifi:ci-plan     read-only: what would change
@@ -94,7 +96,8 @@ const run = async (
         sources,
         node,
         env: process.env,
-        out: (line) => console.log(line),
+        reach: nodeReach,
+        out: options.out ?? ((line) => console.log(line)),
         fingerprint: router.fingerprint,
       }),
   )

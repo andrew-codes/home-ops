@@ -11,6 +11,8 @@ import fs from "fs"
 import os from "os"
 import path from "path"
 import { parse } from "yaml"
+import { run as ciRules } from "../../../../apps/unifi/src/ci/run"
+import { withUnifiSession } from "../../../../packages/unifi-client/src"
 import deploy from "../deploy"
 import deployReset from "../deploy-reset"
 import destroy from "../destroy"
@@ -22,6 +24,13 @@ import { terraformVars } from "../settings"
 import verify from "../verify"
 import { cleanSnapshotName, vmId } from "../vm"
 
+// The router: its certificate pin is checked by the real code, and the session
+// and the CI rules' own verdict are stood in for.
+jest.mock("../../../../apps/unifi/src/ci/run", () => ({ run: jest.fn() }))
+jest.mock("../../../../packages/unifi-client/src", () => ({
+  createHttpsTransport: jest.fn(),
+  withUnifiSession: jest.fn(),
+}))
 jest.mock("@ha/ansible", () => ({
   ensureCollection: jest.fn(),
   runPlaybook: jest.fn(),
@@ -636,8 +645,9 @@ describe("deploy-reset", () => {
 })
 
 describe("probe", () => {
+  // Where the stand-in reset service keeps its state.
   let folder: string
-  let inventory: string
+  let listValues: Record<string, string> | undefined
   let failingControl: string | undefined
   let requests: Record<string, string>[]
   const nas: string = parse(
@@ -652,8 +662,7 @@ describe("probe", () => {
 
   beforeEach(() => {
     folder = fs.mkdtempSync(path.join(os.tmpdir(), "probe-test-"))
-    inventory = path.join(folder, "targets.json")
-    fs.writeFileSync(inventory, "{}")
+    listValues = undefined
     failingControl = undefined
     requests = []
   })
@@ -670,6 +679,11 @@ describe("probe", () => {
       args: string[],
       options: { input?: string },
     ) => {
+      // Stands in for targets.py, whose own test owns what the list holds.
+      if (args[1].endsWith("targets.py")) {
+        listValues = JSON.parse(String(options.input))
+        return { status: 0, stdout: "{}", stderr: "" }
+      }
       // Stands in for storage_control.py, which signs in on k8s-main.
       if (args[1].endsWith("storage_control.py")) {
         const request = JSON.parse(String(options.input))
@@ -691,7 +705,55 @@ describe("probe", () => {
       return { status, stdout: "{}\n", stderr: "" }
     }) as unknown as typeof spawnSync)
 
-  const run = () => probe(configurationApi(), undefined, { inventory })
+  const home = {
+    "unifi/ip": "192.0.2.1",
+    "pve-next/host": "192.0.2.11",
+    "truenas/ip": "192.0.2.30",
+    "windows-dev/ip": "192.0.2.70",
+    "home-gateway/ip": "100.64.0.9",
+  }
+  // The router sign-in, which is never handed on with the list's values.
+  const login = {
+    "unifi/username": "home-ops-reader",
+    "unifi/password": "not-a-real-password",
+  }
+  const run = () => probe(configurationApi({ ...home, ...login }))
+
+  beforeEach(() => {
+    process.env.UNIFI_TLS_FINGERPRINT = "ab".repeat(32)
+    process.env.CI_MACBOOK_IPS = "192.0.2.10"
+    jest.mocked(ciRules).mockResolvedValue(true)
+    jest
+      .mocked(withUnifiSession)
+      .mockImplementation(async (_transport, _login, use) => use({} as never))
+  })
+  afterEach(() => {
+    delete process.env.UNIFI_TLS_FINGERPRINT
+    delete process.env.CI_MACBOOK_IPS
+  })
+
+  // The owner's proof has two parts: the router's CI block rules are read back,
+  // and the listed addresses do not answer. Without the first nothing is
+  // released, held or probed.
+  it.each([
+    [
+      "is missing: no router certificate pin",
+      () => delete process.env.UNIFI_TLS_FINGERPRINT,
+    ],
+    ["refuses", () => jest.mocked(ciRules).mockResolvedValue(false)],
+  ])(
+    "probes and releases nothing when the router verification %s",
+    async (_name, arrange) => {
+      answers()
+      arrange()
+
+      await expect(run()).rejects.toThrow(
+        "The router's CI rules did not verify, so nothing was probed.",
+      )
+
+      expect(steps).toEqual([])
+    },
+  )
 
   it("checks from Windows between two controls, with the reset service held", async () => {
     answers()
@@ -747,7 +809,13 @@ describe("probe", () => {
     // HOO-1506: the storage controls come from k8s-main, tied to this run and to one copy of
     // the list, which no save during the run changes.
     expect([...runs]).toEqual([expect.stringMatching(/.{32}/)])
-    expect([...lists]).toEqual([expect.not.stringContaining(folder)])
+    expect(lists.size).toBe(1)
+    // The list is built from these 1Password values.
+    expect(listValues).toEqual({
+      ...home,
+      "pve-node-2/host": "192.0.2.12",
+      "k8s/ip": "192.0.2.13",
+    })
     expect(requests).toEqual(
       ["control-before", "control-after"].map((phase) =>
         expect.objectContaining({
@@ -942,9 +1010,11 @@ describe("probe", () => {
       .mockRejectedValue(new Error("getaddrinfo ENOTFOUND node-b.invalid"))
 
     const failure = await probe(
-      configurationApi({ "pve-node-2/host": "node-b.invalid" }),
-      undefined,
-      { inventory },
+      configurationApi({
+        ...home,
+        ...login,
+        "pve-node-2/host": "node-b.invalid",
+      }),
     ).catch((error: Error) => error)
     lookup.mockRestore()
 

@@ -128,33 +128,6 @@
       "env": "CI_MACBOOK_IPS"
     }
   },
-  "ci:router-fields": {
-    "changes": false,
-    "firstmate": true,
-    "timeoutSeconds": 300,
-    "target": "resource-k8s:ci-router-fields",
-    "output": true,
-    "reads": [
-      "op://home-ops/unifi/ip",
-      "op://home-ops/unifi/username",
-      "op://home-ops/unifi/password",
-      "op://home-ops/k8s/ip",
-      "op://home-ops/pve-node-2/host",
-      "op://home-ops/pve-node-2/hostname"
-    ],
-    "env": {
-      "HOME_OPS_CI_PIN_FILE": "{file:pin}"
-    },
-    "files": {
-      "pin": {
-        "fingerprint": "op://home-ops/unifi/tls-fingerprint"
-      }
-    },
-    "input": {
-      "pattern": "(?:\\d{1,3}\\.){3}\\d{1,3}(,(?:\\d{1,3}\\.){3}\\d{1,3}){0,3}",
-      "env": "CI_MACBOOK_IPS"
-    }
-  },
   "ci:network-isolation": {
     "changes": true,
     "firstmate": true,
@@ -167,7 +140,9 @@
       "op://home-ops/unifi/password",
       "op://home-ops/k8s/ip",
       "op://home-ops/pve-node-2/host",
-      "op://home-ops/pve-node-2/hostname"
+      "op://home-ops/pve-node-2/hostname",
+      "op://home-ops/pve-next/host",
+      "op://home-ops/truenas/ip"
     ],
     "env": {
       "HOME_OPS_CI_PIN_FILE": "{file:pin}",
@@ -1258,14 +1233,22 @@
     "reads": [
       "op://home-ops/pve-node-2/hostname",
       "op://home-ops/pve-node-2/host",
-      "op://home-ops/k8s/ip"
+      "op://home-ops/k8s/ip",
+      "op://home-ops/unifi/ip",
+      "op://home-ops/unifi/username",
+      "op://home-ops/unifi/password",
+      "op://home-ops/pve-next/host",
+      "op://home-ops/truenas/ip",
+      "op://home-ops/windows-dev/ip",
+      "op://home-ops/home-gateway/ip"
     ],
     "env": {
       "HOME_OPS_KNOWN_HOSTS": "{file:known_hosts}",
       "HOME_OPS_IDENTITY": "{file:identity}",
       "HOME_OPS_GUEST_IDENTITY": "{file:guest_identity}",
       "HOME_OPS_CONTROL_IDENTITY": "{file:control_identity}",
-      "HOME_OPS_CONNECTION_LOG": "{state:windows-ci-connections}"
+      "HOME_OPS_CONNECTION_LOG": "{state:windows-ci-connections}",
+      "UNIFI_TLS_FINGERPRINT": "{field:op://home-ops/unifi/tls-fingerprint}"
     },
     "files": {
       "known_hosts": [
@@ -1292,9 +1275,6 @@
       },
       "control_identity": {
         "publicKey": "op://home-ops/k8s-main-storage-firstmate-ssh/public key"
-      },
-      "inventory": {
-        "private": "op://home-ops/windows-ci/probe-inventory"
       }
     },
     "sshKeys": [
@@ -1302,7 +1282,10 @@
       "op://home-ops/windows-ci-firstmate-ssh/private key?ssh-format=openssh",
       "op://home-ops/k8s-main-storage-firstmate-ssh/private key?ssh-format=openssh"
     ],
-    "args": ["--inventory={file:inventory}"]
+    "input": {
+      "pattern": "(?:\\d{1,3}\\.){3}\\d{1,3}(,(?:\\d{1,3}\\.){3}\\d{1,3}){0,3}",
+      "env": "CI_MACBOOK_IPS"
+    }
   },
   "windows-ci:verify": {
     "changes": false,

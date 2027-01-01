@@ -61,7 +61,7 @@ class Checks(unittest.TestCase):
         self.env = dict(os.environ, PATH='/lab/bin:/usr/local/bin:/usr/bin:/bin', PYTHONPATH='/lab', FAKE_NET='1', OPEN_PORT=str(self.server.getsockname()[1]), CLOSED_PORT=str(self.closed), STATE=str(self.path), SSH_AUTH_SOCK=str(self.path / 'agent'), CI_MACBOOK_IPS='10.9.0.20,10.9.0.5', TMPDIR=str(self.path / 'private-tmp'))
         self.env.pop('FAIL', None)
         self.env.pop('OP_SERVICE_ACCOUNT_TOKEN', None)
-        self.input = json.dumps({'host': '10.0.0.1', 'username': 'fixture', 'password': 'standin-password-value', 'k8s': '10.0.0.4', 'nodeHost': '10.0.0.5', 'nodeName': 'fixture-node'}).encode() + b'\n'
+        self.input = json.dumps({'host': '10.0.0.1', 'username': 'fixture', 'password': 'standin-password-value', 'k8s': '10.0.0.4', 'nodeHost': '10.0.0.5', 'nodeName': 'fixture-node', 'pveNext': '10.0.0.6', 'nas': '10.0.0.7'}).encode() + b'\n'
 
     def run_case(self, fail=None):
         env = dict(self.env)
@@ -76,11 +76,11 @@ class Checks(unittest.TestCase):
         p = subprocess.run(args, input=self.input, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, timeout=40)
         self.assertNotRegex(p.stdout.decode(errors='replace'), '(?:\\d{1,3}\\.){3}\\d{1,3}')
         self.assertNotIn('standin-password-value', p.stdout.decode(errors='replace'))
-        if fail in {'cleanup', 'lost-ack', 'interrupt-delete'}:
+        if fail in {'cleanup', 'lingers', 'lost-ack', 'interrupt-delete'}:
             self.assertTrue((self.path / 'ci-pod').exists())
         else:
             self.assertFalse((self.path / 'ci-pod').exists())
-        self.assertEqual((self.path / 'evidence/pod-cleanup.json').exists(), fail in {'cleanup', 'pod-create', 'lost-ack', 'interrupt-delete'})
+        self.assertEqual((self.path / 'evidence/pod-cleanup.json').exists(), fail in {'cleanup', 'lingers', 'pod-create', 'lost-ack', 'interrupt-delete'})
         self.assertEqual(list((self.path / 'private-tmp').iterdir()), [])
         return p
 
@@ -162,8 +162,9 @@ class Checks(unittest.TestCase):
             observations = [(before, 'open'), (key, 'timeout'), (after, 'open')]
             self.assertEqual(module.verdict(observations, cap.sent, cap.reached, True), 'unproven')
 
-    # HOO-1198: "private evidence kept when pod cleanup is uncertain", and the runbook's rule that no other attempt
-    # starts until that pod is checked. Every mix of up to three earlier runs, each with or without its handle.
+    # HOO-1198: "private evidence kept when pod cleanup is uncertain". The rule: no run goes past a kept cleanup record,
+    # so none deletes an earlier run's pod, and its log names the record and the pod. Every mix of up to three earlier
+    # runs, each with or without its record.
     def test_no_run_starts_while_an_earlier_cleanup_is_unconfirmed(self):
         # A state folder of this test's own: the account's holds real cleanup handles.
         state = self.path / 'state'
@@ -174,24 +175,58 @@ class Checks(unittest.TestCase):
         for case in cases:
             with self.subTest(case=case):
                 shutil.rmtree(state, True)
+                records = {}
                 for number, held in enumerate(case):
                     evidence = state / str(number) / 'evidence'
                     evidence.mkdir(parents=True)
                     if held:
-                        (evidence / 'pod-cleanup.json').write_text('{}')
+                        record = json.dumps({'name': 'ci-isolation-%016x' % number, 'namespace': 'arc-runners'})
+                        records[evidence / 'pod-cleanup.json'] = record
+                        (evidence / 'pod-cleanup.json').write_text(record)
                 # With no op on PATH, a run that starts stops at its first field.
                 p = subprocess.run([sys.executable, '-B', '-c', phone, str(ROOT / 'infrastructure/base/arc/isolation-job'), str(state)], env=dict(self.env, PATH='/nowhere', HOME_OPS_HOST_IDENTITY='x', HOME_OPS_HOST_KNOWN_HOSTS='x'), capture_output=True, timeout=20)
                 self.assertEqual(p.returncode, 1)
-                if not any(case):
-                    [log] = state.glob('*/job.log')
-                    self.assertIn('failed while loading the router fields', log.read_text())
-                self.assertEqual(len(list(state.iterdir())) if state.exists() else 0, len(case) + (not any(case)))
-                self.assertEqual(sum((state / str(number) / 'evidence/pod-cleanup.json').exists() for number in range(len(case))), sum(case))
+                [log] = state.glob('*/job.log')
+                said = log.read_text()
+                if records:
+                    self.assertEqual(said, ''.join(
+                        'No check starts while this cleanup record is kept: %s, pod ci-isolation-%016x in namespace arc-runners.\n'
+                        % (handle, int(handle.parts[-3])) for handle in records))
+                else:
+                    self.assertIn('failed while loading the router fields', said)
+                self.assertEqual({handle: handle.read_text() for handle in state.glob('*/evidence/pod-cleanup.json')}, records)
+
+    # The rule: a record the job did not write stops the run too, and the log repeats nothing from it.
+    def test_a_record_the_job_did_not_write_is_refused_without_repeating_it(self):
+        state = self.path / 'state'
+        phone = 'import pathlib, sys; sys.path.insert(0, sys.argv[1]); import phone; ' \
+                'phone.STATE = pathlib.Path(sys.argv[2]); sys.exit(phone.main())'
+        name = 'ci-isolation-0123456789abcdef'
+        def record(**changes):
+            return json.dumps(dict({'name': name, 'namespace': 'arc-runners'}, **changes))
+        wrong = [record(name='standin-sentinel'), record(namespace='standin-sentinel'), record(note='standin-sentinel'),
+                 record(name=name + '\nstandin-sentinel'), record(name=['standin-sentinel']),
+                 json.dumps(['standin-sentinel']), '{"name": "standin-sentinel"', json.dumps({'name': 'standin-sentinel'})]
+        for text in wrong:
+            with self.subTest(record=text):
+                shutil.rmtree(state, True)
+                handle = state / '0/evidence/pod-cleanup.json'
+                handle.parent.mkdir(parents=True)
+                handle.write_text(text)
+                p = subprocess.run([sys.executable, '-B', '-c', phone, str(ROOT / 'infrastructure/base/arc/isolation-job'), str(state)], env=dict(self.env, PATH='/nowhere'), capture_output=True, timeout=20)
+                self.assertEqual(p.returncode, 1)
+                [log] = state.glob('*/job.log')
+                self.assertEqual(log.read_text(), 'No check starts while this cleanup record is kept: %s, which is not one this job writes.\n' % handle)
+                self.assertEqual(handle.read_text(), text)
 
     def test_phone_job_and_readonly_ssh_controls(self):
         p = self.run_case()
         self.assertEqual(p.returncode, 0, p.stdout.decode(errors='replace'))
         self.assertIn('driver and pre-socket receive filtering remain unproven', p.stdout.decode())
+        # A pod whose job is gone is stopped by the cluster: after the 120 s wait for it, the 150 s attach and 30 more.
+        self.assertEqual((self.path / 'ci-deadline').read_text(), '300')
+        self.assertIn('Runner probe pod confirmed removed.', p.stdout.decode())
+        self.assertEqual((self.path / 'ci-deleted').read_text(), (self.path / 'ci-created').read_text() + '\n')
         log = (self.path / 'log').read_text().splitlines()
         self.assertLess(log.index('router'), log.index('ssh-control-before'))
         self.assertLess(log.index('ssh-control-before'), log.index('ssh-host'))
@@ -213,28 +248,35 @@ class Checks(unittest.TestCase):
     def test_failures_stop_and_leave_no_pod(self):
         named = {
             'pin': 'reading the router: A required step failed',
-            'router-unproven': 'reading the router: Dynamic forwarding settings are incomplete',
-            'router-incomplete': 'reading the router: The router forward list reply is incomplete',
+            'router-unproven': 'reading the router: Router plan did not pass',
+            'router-incomplete': 'reading the router: The router verification step did not complete',
             'router-private': 'reading the router: The router gave no recognised reason',
+            'router-rules': 'reading the router: Router verification did not pass. Failed: CI zone, an unrecognised rule. Not checked: node switch port (2 times)',
             'router-shape': 'reading the router: Router output is invalid',
-            'unhashable-forward': 'building the target list',
-            'missing-ci': 'building the target list: Required network anchors are missing or ambiguous',
-            'wan-ipv6': 'building the target list: IPv6 is not ruled out on the WAN record',
+            'router-number': 'reading the router: Router output is invalid',
+            'discovery': 'building the target list: router: it does not answer from this computer, so its silence would prove nothing',
             'pod-wait': 'running the runner pod check: Runner probe pod did not become ready',
+            'pod-attach': 'running the runner pod check: No complete answer came from kubectl attach',
+            'pod-silent': 'running the runner pod check: No complete answer came from kubectl attach',
+            'pod-cut': 'running the runner pod check: No complete answer came from kubectl attach',
+            'pod-error': 'running the runner pod check: The probe in the pod hit an error',
+            'pod-answered': 'running the runner pod check: A listed target answered the runner pod',
+            'pod-github': 'running the runner pod check: github.com was not reached from the runner pod',
             'control-before': 'running the control check before the host check: An SSH observation is unproven',
             'host-shape': 'running the CI host check',
             'python-missing': 'running the CI host check: Python 3 is missing; the SSH observation is unproven',
             'control-after': 'running the control check after the host check: An SSH observation is unproven',
         }
         next_step = {
-            'pin': 'ci get', 'router-unproven': 'ci get', 'router-incomplete': 'ci get', 'router-private': 'ci get', 'router-shape': 'ci get', 'unhashable-forward': 'ci get', 'host-shape': 'ssh-control-after', 'wan-ipv6': 'ci get', 'udp': 'ci get', 'discovery': 'ci get',
-            'missing-storage': 'ci get', 'missing-ci': 'ci get', 'ambiguous-wan': 'ci get', 'ambiguous-forward': 'ci get',
+            'pin': 'ci get', 'router-unproven': 'ci get', 'router-incomplete': 'ci get', 'router-private': 'ci get', 'router-rules': 'ci get', 'router-shape': 'ci get', 'router-number': 'ci get', 'host-shape': 'ssh-control-after', 'discovery': 'ci get',
             'template': 'ci create', 'pod-create': 'ci wait', 'lost-ack': 'ci wait',
             'pod-wait': 'ci attach', 'interrupt': 'ci attach', 'terminate': 'ci attach',
-            'pod-attach': 'ssh-control-before', 'cleanup': 'ssh-control-before', 'interrupt-delete': 'ssh-control-before', 'control-before': 'ssh-host',
+            'cleanup': 'ssh-control-before', 'lingers': 'ssh-control-before', 'interrupt-delete': 'ssh-control-before', 'control-before': 'ssh-host',
             'before': 'ssh-host', 'ssh': 'ssh-control-after', 'python-missing': 'ssh-control-after', 'target-answer': 'ssh-control-after',
         }
-        for mode in (*next_step, 'control-after', 'after', 'verify'):
+        # A pod answer that does not pass fails the run, and still lets the read-only checks report.
+        checked_anyway = ('pod-attach', 'pod-silent', 'pod-cut', 'pod-error', 'pod-answered', 'pod-github')
+        for mode in (*next_step, *checked_anyway, 'control-after', 'after', 'verify'):
             with self.subTest(mode=mode):
                 p = self.run_case(mode)
                 self.assertNotEqual(p.returncode, 0, p.stdout.decode(errors='replace'))
@@ -242,10 +284,20 @@ class Checks(unittest.TestCase):
                     self.assertIn('Isolation is unproven; failed while %s.\n' % named[mode], p.stdout.decode())
                 self.assertNotIn('Traceback', p.stdout.decode())
                 self.assertNotIn('standin-private-name', p.stdout.decode())
-                if mode == 'udp':
-                    self.assertIn('UDP', p.stdout.decode())
-                if mode in {'cleanup', 'pod-create', 'lost-ack', 'interrupt-delete'}:
+                if mode in {'cleanup', 'lingers', 'pod-create', 'lost-ack', 'interrupt-delete'}:
                     self.assertIn('cleanup is unconfirmed', p.stdout.decode())
+                    # A create nobody acknowledged may still arrive, so an empty read does not show the pod gone.
+                    self.assertNotIn('confirmed removed', p.stdout.decode())
+                if mode in checked_anyway:
+                    self.assertIn('ssh-control-after', (self.path / 'log').read_text().splitlines())
+                    self.assertIn('The CI host check and both controls returned observations; they were not verified as a set.', p.stdout.decode())
+                    self.assertNotIn('controls passed', p.stdout.decode())
+                    self.assertIn('Runner probe pod confirmed removed.', p.stdout.decode())
+                if mode == 'pod-answered':
+                    self.assertIn('Target 1: open from a runner pod', p.stdout.decode())
+                if mode == 'pod-github':
+                    self.assertIn('Target 1: refused from a runner pod', p.stdout.decode())
+                    self.assertIn('GitHub: not reached from a runner pod', p.stdout.decode())
                 if mode == 'python-missing':
                     self.assertIn('Python 3 is missing', p.stdout.decode())
                 elif mode == 'target-answer':
@@ -255,63 +307,39 @@ class Checks(unittest.TestCase):
                 self.assertFalse((self.path / 'evidence/isolation-result.txt').exists())
                 if mode in next_step:
                     self.assertNotIn(next_step[mode], (self.path / 'log').read_text().splitlines())
-    # The target list is built only for one enabled WAN record whose group and IPv6
-    # fields all say first WAN group and IPv6 off. Every combination of the five.
-    def test_only_a_ruled_out_wan_builds_a_target_list(self):
+    # Intent (bug fix): a failed pod check stays failed and keeps its reason whatever the later checks do, and
+    # nothing calls the host check passed without the verifier. A later failure is reported as its own, under its
+    # own step. All seven reasons runner.judge and runner.run give, against no later failure or one in each SSH step.
+    def test_a_later_failure_keeps_the_pod_reason(self):
         sys.path.insert(0, str(ROOT / 'infrastructure/base/arc/isolation-job'))
-        self.addCleanup(sys.path.pop, 0)
-        import inventory
-        routed = lambda name, subnet: {'name': name, 'purpose': 'corporate', 'enabled': True, 'ip_subnet': subnet, 'ipv6_interface_type': 'none'}
-        ruled_out = {'name': 'WAN', 'purpose': 'wan', 'enabled': True, 'wan_networkgroup': 'WAN', 'wan_type': 'dhcp', 'wan_type_v6': 'disabled'}
-
-        def build(*last, storage={'name': 'Storage', 'purpose': 'vlan-only', 'enabled': True}):
-            return inventory.build({'dynamic_forwards_excluded': True, 'forwards': [], 'clients': [{'ip': '10.0.0.42'}],
-                'health': [{'subsystem': 'wan', 'wan_ip': '8.8.8.8'}],
-                'networks': [routed('Home', '10.0.0.1/8'), storage, routed('CI', '192.168.50.1/24'), *last],
-                'storage_subnet': '172.16.0.0/24', 'storage_nas_address': '172.16.0.2', 'storage_node_address': '172.16.0.3', 'router_storage_range': '172.16.0.0/24'}, lambda *_: True)
-
-        cases = itertools.product((True, False, None), ('WAN', 'WAN2', None), ('disabled', 'dhcpv6', None), (None, 'WAN', 'WAN2'), (None, 'none', 'pd'), (None, 'dhcp', 'static', 'pppoe', 'dslite', 'disabled'))
-        for enabled, group, ipv6, lan_group, lan_ipv6, ipv4 in cases:
-            fields = {'enabled': enabled, 'wan_networkgroup': group, 'wan_type_v6': ipv6, 'networkgroup': lan_group, 'ipv6_interface_type': lan_ipv6, 'wan_type': ipv4}
-            wan = {'name': 'WAN', 'purpose': 'wan', **{key: value for key, value in fields.items() if value is not None}}
-            if enabled is not True:
-                expected = 'not marked enabled'
-            elif group != 'WAN' or lan_group == 'WAN2':
-                expected = 'first WAN group'
-            elif ipv6 != 'disabled' or lan_ipv6 == 'pd':
-                expected = 'IPv6 is not ruled out on the WAN'
-            elif ipv4 not in ('dhcp', 'static', 'pppoe'):
-                expected = 'not a plain IPv4 connection'
-            else:
-                expected = None
-            with self.subTest(**fields):
-                if expected:
-                    with self.assertRaisesRegex(inventory.Unproven, expected):
-                        build(wan)
-                else:
-                    self.assertTrue(build(wan)[0]['targets'])
-        others = [({**ruled_out, 'name': 'WAN2', 'enabled': False, 'wan_networkgroup': 'WAN2'}, 'not marked enabled'),
-                  ({'name': 'Remote', 'purpose': 'remote-user-vpn', 'enabled': False}, 'purpose is unsupported')]
-        # A row whose fields give it a role its purpose denies, enabled or not.
-        for enabled in (True, False):
-            lan = {**routed('Second', '10.1.0.1/24'), 'enabled': enabled}
-            others += [({**lan, 'wan_networkgroup': 'WAN2'}, 'not a WAN reports WAN settings'),
-                       ({**lan, 'wan_type': 'dhcp'}, 'not a WAN reports WAN settings'),
-                       ({**lan, 'wan_type_v6': 'dhcpv6'}, 'not a WAN reports WAN settings'),
-                       ({**lan, 'vpn_type': 'wireguard-server'}, 'reports a VPN type')]
-        storage = {'name': 'Storage', 'purpose': 'vlan-only', 'enabled': True}
-        for kind, refused in ((None, False), ('none', False), ('disabled', False), ('pd', True), ('static', True)):
-            with self.subTest(storage_ipv6=kind):
-                row = storage if kind is None else {**storage, 'ipv6_interface_type': kind}
-                if refused:
-                    with self.assertRaisesRegex(inventory.Unproven, 'IPv6 cannot be ruled out on the storage network'):
-                        build(ruled_out, storage=row)
-                else:
-                    self.assertTrue(build(ruled_out, storage=row)[0]['targets'])
-        for other, expected in others:
-            with self.subTest(second=other):
-                with self.assertRaisesRegex(inventory.Unproven, expected):
-                    build(ruled_out, other)
+        import job
+        reasons = ('No complete answer came from kubectl attach', 'The probe in the pod hit an error',
+                   'The probe in the pod timed out', 'A listed target answered the runner pod',
+                   'A listed target was not shown refused to the runner pod', 'github.com was not reached from the runner pod',
+                   'The pod agent gave an answer this job does not know')
+        later = {None: 'running the runner pod check', 'control-before': 'running the control check before the host check',
+                 'host': 'running the CI host check', 'control-after': 'running the control check after the host check'}
+        cfg = json.loads(self.input)
+        files = [str(self.path / 'ssh inputs' / name) for name in ('control.pub', 'control-hosts', 'host.pub', 'host-hosts')]
+        for reason, broken in itertools.product(reasons, later):
+            with self.subTest(reason=reason, broken=broken):
+                def ssh(agent, address, payload, *rest):
+                    if payload.get('phase', 'host') == broken:
+                        raise job.Stop('The %s stand-in failed' % broken)
+                    return b'{}'
+                out = io.StringIO()
+                with patch.dict(os.environ, SSH_AUTH_SOCK=str(self.path / 'agent'), OP_SERVICE_ACCOUNT_TOKEN=''), \
+                        patch.object(job, 'check_router'), patch.object(job, 'target_list', return_value={'targets': []}), \
+                        patch.object(job, 'ci_address', return_value='192.0.2.1'), patch.object(job, 'ssh', ssh), \
+                        patch.object(job.runner, 'run', side_effect=job.runner.NotPassed(reason)), patch('sys.stdout', out):
+                    with self.assertRaises(job.runner.NotPassed if broken is None else job.Stop) as raised:
+                        job.run(cfg, str(self.path / 'pin'), str(self.path / 'evidence'), str(self.path / 'agent'), *files)
+                self.assertEqual(str(raised.exception), reason if broken is None else 'The %s stand-in failed' % broken)
+                # main() names this step beside the reason it prints.
+                self.assertEqual(job.STEP, later[broken])
+                self.assertIn('The runner pod check did not pass: %s.' % reason, out.getvalue())
+                self.assertNotIn('passed', out.getvalue())
+                self.assertEqual('returned observations' in out.getvalue(), broken is None)
 
     # A refused input is reported as the job's input, not as the step before it.
     def test_a_refused_input_is_not_blamed_on_the_kubeconfig(self):

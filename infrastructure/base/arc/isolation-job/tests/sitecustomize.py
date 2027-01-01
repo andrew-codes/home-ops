@@ -8,6 +8,6 @@ if os.environ.get('FAKE_NET') == '1':
         host, port = address
         role = os.environ.get('ROLE', 'main')
         counts += 1
-        blocked = role == 'main' and os.environ.get('FAIL') == 'discovery' or (role == 'pod' and host != 'github.com') or (role == 'host' and host != '1.1.1.1') or (role == 'control' and os.environ.get('FAIL') == 'before') or (role == 'control' and os.environ.get('FAIL') == 'after' and ('control-after' in sys.argv))
+        blocked = role == 'main' and os.environ.get('FAIL') == 'discovery' or (role == 'pod' and host != 'github.com' and os.environ.get('FAIL') != 'pod-answered') or (role == 'pod' and host == 'github.com' and os.environ.get('FAIL') == 'pod-github') or (role == 'host' and host != '1.1.1.1') or (role == 'control' and os.environ.get('FAIL') == 'before') or (role == 'control' and os.environ.get('FAIL') == 'after' and ('control-after' in sys.argv))
         return original(('127.0.0.1', int(os.environ['CLOSED_PORT'] if blocked else os.environ['OPEN_PORT'])), timeout, source_address, **kwargs)
     socket.create_connection = connection

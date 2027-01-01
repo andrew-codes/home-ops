@@ -3,7 +3,7 @@
 // accept a router whether or not it marks the return rules it lists beside each
 // allow.
 import type { Options, Row, State } from "../test-support/controller"
-import { NODE, fakeController } from "../test-support/controller"
+import { NODE, fakeController, fakeReach } from "../test-support/controller"
 import { parseCiSources } from "../config"
 import { run } from "../run"
 
@@ -30,6 +30,7 @@ const go = async (
     node: NODE,
     env,
     out: (line) => lines.push(line),
+    reach: fakeReach(),
   })
   return { ok, text: lines.join("\n") }
 }

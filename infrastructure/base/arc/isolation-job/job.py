@@ -2,16 +2,15 @@
 """Run the CI network checks with configuration and keys supplied by the reviewed job launcher."""
 import argparse
 import base64
+import collections
 import importlib.util
 import ipaddress
 import json
 import os
 from pathlib import Path
-import re
 import shlex
 import shutil
 import signal
-import socket
 import stat
 import subprocess
 import sys
@@ -40,9 +39,7 @@ def failure(reason=''):
 # these, so that nothing it was sent can reach the log.
 ROUTER_REASONS = {
     'Router plan did not pass', 'Router verification did not pass',
-    'Dynamic forwarding settings are incomplete', 'Dynamic forwarding cannot be ruled out',
-    *('The router %s step did not complete' % name for name in ('sign-in', 'plan', 'verification', 'settings', 'network list', 'forward list', 'client list', 'health')),
-    *('The router %s reply is incomplete' % name for name in ('settings', 'network list', 'forward list', 'client list', 'health')),
+    *('The router %s step did not complete' % name for name in ('sign-in', 'plan', 'verification')),
 }
 
 def load(name, path):
@@ -51,7 +48,7 @@ def load(name, path):
     sys.modules[name] = module
     spec.loader.exec_module(module)
     return module
-inventory = load('ci_inventory', 'inventory.py')
+fixed = load('ci_targets', '../targets.py')
 storage = load('ci_storage', 'storage_source.py')
 runner = load('ci_runner', 'runner.py')
 
@@ -70,7 +67,7 @@ def invoke(args, data=None, timeout=20):
     return result.stdout
 
 def config(value=None):
-    """The six fields, from `value` or from a line on stdin."""
+    """The eight fields, from `value` or from a line on stdin."""
     if value is None:
         raw = sys.stdin.buffer.readline(1024 * 1024 + 1)
         if not raw or len(raw) > 1024 * 1024:
@@ -78,7 +75,7 @@ def config(value=None):
     try:
         if value is None:
             value = json.loads(raw)
-        fields = {'host', 'username', 'password', 'k8s', 'nodeHost', 'nodeName'}
+        fields = {'host', 'username', 'password', 'k8s', 'nodeHost', 'nodeName', 'pveNext', 'nas'}
         if not isinstance(value, dict) or set(value) != fields or any((not isinstance(v, str) or not v.strip() for v in value.values())):
             raise ValueError()
         ipaddress.IPv4Address(value['k8s'])
@@ -92,8 +89,24 @@ def pin(path):
         raise Stop('The router pin is invalid')
     return ':'.join((value[i:i + 2] for i in range(0, 64, 2)))
 
-def read_router(cfg, sources, router_pin, survey=False):
-    payload = {**cfg, 'macbook': sources, 'pin': router_pin, 'survey': survey}
+def router_rules(value):
+    """The rules the reader names, each repeated only when rule-names.json holds it."""
+    known = set(json.loads((ROOT / 'apps/unifi/src/ci/rule-names.json').read_text()))
+    said = ''
+    for key, label in (('failed', 'Failed'), ('unchecked', 'Not checked')):
+        names = value.get(key)
+        if isinstance(names, list) and names:
+            counted = collections.Counter(
+                name if isinstance(name, str) and name in known else 'an unrecognised rule' for name in names)
+            said += '. %s: %s' % (label, ', '.join(
+                name if times == 1 else '%s (%d times)' % (name, times) for name, times in counted.items()))
+    return said
+
+
+def check_router(cfg, sources, router_pin):
+    """The router's plan has nothing to change and its CI rules read back as intended."""
+    payload = {key: cfg[key] for key in ('host', 'username', 'password', 'k8s', 'nodeHost', 'nodeName')}
+    payload.update(macbook=sources, pin=router_pin)
     raw = invoke(['yarn', 'tsx', str(HERE / 'router-session.ts')], json.dumps(payload).encode(), 120)
     try:
         value = json.loads(raw)
@@ -104,22 +117,13 @@ def read_router(cfg, sources, router_pin, survey=False):
     if 'unproven' in value:
         reason = value['unproven']
         known = isinstance(reason, str) and reason in ROUTER_REASONS
-        raise Stop(reason if known else 'The router gave no recognised reason')
-    return value
-
-def reachable(address, port):
-    try:
-        with socket.create_connection((address, port), timeout=2):
-            return True
-    except OSError:
-        return False
+        raise Stop(reason + router_rules(value) if known else 'The router gave no recognised reason')
+    # `== {'verified': True}` would also take 1.
+    if not isinstance(value, dict) or list(value) != ['verified'] or value['verified'] is not True:
+        raise Stop('Router output is invalid')
 
 def ci_address():
-    text = (ROOT / 'resources/k8s-ci/scripts/vm.ts').read_text()
-    found = re.findall('^\\s*address: "([0-9.]+)",\\s*$', text, re.M)
-    if len(found) != 1:
-        raise Stop('CI address is ambiguous')
-    return str(ipaddress.IPv4Address(found[0]))
+    return str(ipaddress.IPv4Address(fixed.ci_address(ROOT)))
 
 def ssh_command(address, remote, agentsock, identity, known_hosts, user='root'):
     if any(not os.path.isabs(path) or '"' in path or '\n' in path for path in (agentsock, identity, known_hosts)):
@@ -154,24 +158,17 @@ def reply(args, payload, field):
     except (ValueError, KeyError, TypeError):
         raise Stop('An SSH observation is unproven') from None
 
-def discover(raw):
-    """inventory.build on what the router gave and the pinned storage facts, which join raw, within 90 seconds."""
+def target_list(cfg):
+    """The fixed list, from the values this job was handed and the pinned storage facts."""
     step('reading the storage settings')
     try:
-        raw.update(storage.read(ROOT))
+        facts = storage.read(ROOT)
     except (OSError, ValueError):
         raise Stop('The pinned storage network facts could not be read') from None
-
-    def discovery_timeout(_signal, _frame):
-        raise Stop('Target discovery timed out')
     step('building the target list')
-    previous = signal.signal(signal.SIGALRM, discovery_timeout)
-    signal.alarm(90)
-    try:
-        return inventory.build(raw, reachable)
-    finally:
-        signal.alarm(0)
-        signal.signal(signal.SIGALRM, previous)
+    values = {'unifi/ip': cfg['host'], 'k8s/ip': cfg['k8s'], 'pve-node-2/host': cfg['nodeHost'],
+              'pve-next/host': cfg['pveNext'], 'truenas/ip': cfg['nas']}
+    return fixed.build(values, facts)
 
 def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host_identity, host_hosts):
     if os.environ.get('OP_SERVICE_ACCOUNT_TOKEN'):
@@ -192,19 +189,20 @@ def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host
         raise Stop('The private evidence directory is invalid')
     # The addresses the CI network admits, as unifi:ci-verify takes them: the MacBook Pro's, then firstmate's.
     step('reading the router')
-    raw = read_router(cfg, os.environ.get('CI_MACBOOK_IPS', ''), pin(pinfile))
-    try:
-        inv, udp = discover(raw)
-    except inventory.UdpUnproven as error:
-        print('UDP forwards:', error.count, 'unproven.', flush=True)
-        raise Stop('UDP forwards require independent evidence') from None
-    if udp:
-        raise Stop('UDP forwards require independent evidence')
+    check_router(cfg, os.environ.get('CI_MACBOOK_IPS', ''), pin(pinfile))
+    inv = target_list(cfg)
     payload = json.dumps(inv, sort_keys=True, separators=(',', ':')).encode()
-    print('Inventory counts:', len(inv['home_ranges']), 'home ranges,', len(inv['router_addresses']), 'router addresses,', len(inv['forwards']), 'TCP forwards,', len(inv['targets']), 'targets.', flush=True)
+    print('Router CI rules read back. Targets:', len(inv['targets']), flush=True)
     probe = PROBE.read_bytes()
     step('running the runner pod check')
-    pod = runner.run(KUBECTL, str(CI_CONFIG), ROOT, HERE / 'pod_agent.py', payload, probe, evidence)
+    pod_failure = None
+    try:
+        pod = runner.run(KUBECTL, str(CI_CONFIG), ROOT, HERE / 'pod_agent.py', payload, probe, evidence)
+    except runner.NotPassed as error:
+        # The controls and the host check only read, so the run goes on to them and still fails.
+        # Said at once: a later step that fails would otherwise take this reason's place.
+        print('The runner pod check did not pass: %s.' % error, flush=True)
+        pod, pod_failure = None, error
     step('running the control check before the host check')
     before = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-before', 'inventory': b64(payload)}, agentsock, control_identity, control_hosts)
     print('Host capture limit: driver and pre-socket receive filtering remain unproven.')
@@ -212,6 +210,11 @@ def run(cfg, pinfile, evidence, agentsock, control_identity, control_hosts, host
     host = ssh('host_agent.py', ci_address(), {'inventory': b64(payload), 'before': b64(before)}, agentsock, host_identity, host_hosts)
     step('running the control check after the host check')
     after = ssh('control_agent.py', cfg['k8s'], {'phase': 'control-after', 'inventory': b64(payload), 'before': b64(before), 'host': b64(host)}, agentsock, control_identity, control_hosts)
+    if pod_failure:
+        # Only probe.py's verify binds these to one run and one 15 minutes, and it needs a pod that passed.
+        print('The CI host check and both controls returned observations; they were not verified as a set.', flush=True)
+        step('running the runner pod check')
+        raise pod_failure
     step('verifying the observations')
     with tempfile.TemporaryDirectory(prefix='ci-verify-') as temp:
         directory = Path(temp)
@@ -247,7 +250,7 @@ def main(argv=None, fields=None):
     try:
         run(config(fields), args.pin_file, args.evidence_dir, args.agent_socket, args.control_identity, args.control_known_hosts, args.host_identity, args.host_known_hosts)
         return 0
-    except (Stop, inventory.Unproven, runner.Unproven) as error:
+    except (Stop, fixed.Unproven, runner.Unproven) as error:
         failure(str(error))
         return 1
     except Exception:

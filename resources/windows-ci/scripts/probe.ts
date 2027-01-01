@@ -8,11 +8,12 @@ import { lookup } from "node:dns/promises"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import unifiCi from "../../../apps/unifi/scripts/ci"
 import { requireConfig } from "../../k8s-ci/scripts/config"
 import { network as ciMachine } from "../../k8s-ci/scripts/vm"
 import { withGuestSession } from "./guest-session"
 import { note } from "./note"
-import { deploymentDir, probeScript, resetDir } from "./paths"
+import { deploymentDir, probeScript, resetDir, targetsScript } from "./paths"
 import { keepReset, releaseReset, whileResetIsHeld } from "./reset"
 import { loadNode } from "./settings"
 import { guestConnection } from "./snapshot"
@@ -22,35 +23,83 @@ import { ciNetwork, network, snapshotPrefix, vmId } from "./vm"
 // Ansible and ssh print the machine's address, which no output of this run may hold.
 const quiet = { quiet: true }
 
+// What targets.py builds the Windows list from, beside the CI machine it reads itself.
+const targetValues = [
+  "unifi/ip",
+  "pve-next/host",
+  "pve-node-2/host",
+  "k8s/ip",
+  "truenas/ip",
+  "windows-dev/ip",
+  "home-gateway/ip",
+] as const
+
+/**
+ * The fixed list of home addresses, which infrastructure/base/arc/targets.py
+ * builds for both CI probes. The values go on standard input: they are addresses.
+ */
+const targetList = async (
+  configurationApi: ConfigurationApi<Configuration>,
+): Promise<string> => {
+  const values: Record<string, string> = {}
+  for (const name of targetValues) {
+    values[name] = await requireConfig(configurationApi, name)
+  }
+  const built = spawnSync("python3", ["-B", targetsScript, "windows"], {
+    input: JSON.stringify(values),
+    encoding: "utf8",
+  })
+  if (built.status !== 0) {
+    // It names the target that failed, never its address.
+    for (const line of built.stderr.split("\n")) if (line) note(line)
+    throw new Error("The target list could not be built. Nothing was probed.")
+  }
+  return built.stdout
+}
+
+/**
+ * `unifi:ci-verify`, before anything is held, probed or released: the fixed list
+ * says nothing about the router's own CI rules.
+ */
+const verifyRouter = async (
+  configurationApi: ConfigurationApi<Configuration>,
+): Promise<void> => {
+  try {
+    // Its lines and errors can quote addresses, which this run never prints.
+    await unifiCi(configurationApi, undefined, {
+      mode: "verify",
+      out: () => undefined,
+    })
+  } catch {
+    note("The router's CI rules did not verify")
+    throw new Error(
+      "The router's CI rules did not verify, so nothing was probed. Run unifi:ci-verify to see why.",
+    )
+  }
+}
+
 // probe.py's CONTROL_WINDOW_SECONDS.
 const controlWindowMs = 900_000
 
 /**
- * Proves the VM reaches GitHub and nothing at home. HOO-711's probe runs inside Windows
+ * Shows that the VM reaches GitHub and none of a fixed list of home TCP ports. HOO-711's probe runs inside Windows
  * as the jobs' user, between two controls that reach every target: from this computer,
  * and from k8s-main for the storage target.
- * `--inventory` is the private target list infrastructure/base/arc/README.md describes.
+ * It passes only after `unifi:ci-verify` has, and then shows only that the fixed list's TCP
+ * ports did not answer: it claims nothing about other ports or devices, forwarded ports or
+ * ports opened by UPnP.
  * A passing probe releases the service, which rolls the VM back before a job.
  * A probe that proves nothing leaves any existing isolation hold in place.
  */
 const run = async (
   configurationApi: ConfigurationApi<Configuration>,
-  _context?: unknown,
-  options?: Record<string, unknown>,
 ): Promise<void> => {
-  if (typeof options?.inventory !== "string") {
-    throw new Error("Pass --inventory=<the private JSON file of targets>.")
-  }
-  // Nx runs the target in the project's folder; a path is meant from where it was typed.
-  const inventory = path.resolve(
-    process.env.INIT_CWD ?? process.cwd(),
-    options.inventory,
-  )
+  await verifyRouter(configurationApi)
   const { nodeName, nodeHost } = await loadNode(configurationApi)
   const controlHost = await requireConfig(configurationApi, "k8s/ip")
   const storage = storageTarget()
   ensureCollection("ansible.windows")
-  // The list is the user's own, so each call holds it to the two paths a job must never have.
+  // Each call holds the list to the two paths a job must never have.
   // Node's own error names the host.
   const node = await lookup(nodeHost.address, 4).catch(() => {
     throw new Error("The Proxmox node's name does not resolve.")
@@ -58,11 +107,12 @@ const run = async (
   const required = [ciMachine.address, node.address]
     .map((address) => `${address}:22`)
     .join(" ")
+  const list = await targetList(configurationApi)
 
   // Only this run reads it, and it goes when the run ends: the guest's targets are addresses.
   const work = fs.mkdtempSync(path.join(os.tmpdir(), "windows-ci-probe-"))
   const file = (name: string) => path.join(work, name)
-  // Every step reads this copy, so that a list saved during the run changes none of them.
+  // Every step reads this one file.
   const targets = file("targets.json")
   const runId = randomUUID()
   const probe = (mode: string, args: string[], expected = [0]) => {
@@ -120,7 +170,7 @@ const run = async (
   // A `keep` that fails may still have reached the node.
   let holdConfirmed = false
   try {
-    fs.copyFileSync(inventory, targets)
+    fs.writeFileSync(targets, list, { mode: 0o600 })
     await whileResetIsHeld(
       nodeHost,
       async () => {

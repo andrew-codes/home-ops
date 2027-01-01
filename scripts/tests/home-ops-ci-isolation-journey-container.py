@@ -64,28 +64,9 @@ import { readRouter } from "./router-session-real"
 fs.appendFileSync("/fixture/state/calls", "router\\n")
 const request = JSON.parse(fs.readFileSync(0, "utf8"))
 const admitted = (list: string) => list.split(",").sort().join()
-const network = (name: string, ip_subnet: string) =>
-  ({ name, purpose: "corporate", enabled: true, ip_subnet, ipv6_interface_type: "none" })
-if (request.survey) {
-  // The field read takes the real reader, against the stand-in HTTPS controller.
-  readRouter(request).then(
-    (result) => process.stdout.write(JSON.stringify(result)),
-    () => process.exit(1),
-  )
-} else if (!readRouter || request.password !== "%s" || admitted(request.macbook) !== admitted("%s") || request.pin !== Array(32).fill("AB").join(":")) {
+if (!readRouter || request.password !== "%s" || admitted(request.macbook) !== admitted("%s") || request.pin !== Array(32).fill("AB").join(":")) {
   process.exit(1)
-} else process.stdout.write(JSON.stringify({
-  dynamic_forwards_excluded: true,
-  networks: [
-    network("Home", "10.0.0.1/8"),
-    { name: "Storage", purpose: "vlan-only", enabled: true },
-    network("CI", "192.168.50.1/24"),
-    { name: "WAN", purpose: "wan", enabled: true, wan_networkgroup: "WAN", wan_type: "dhcp", wan_type_v6: "disabled" },
-  ],
-  forwards: [],
-  clients: [{ ip: "10.0.0.42" }],
-  health: [{ subsystem: "wan", wan_ip: "8.8.8.8" }],
-}))
+} else process.stdout.write(JSON.stringify({ verified: true }))
 """ % (PASSWORD, SOURCES)
 KUBECTL = r'''#!/usr/bin/python3
 import json, os, sys, time
@@ -101,12 +82,20 @@ if action in ("config", "patch"):
 if json.loads(Path(args[args.index("--kubeconfig") + 1]).read_text()) != json.loads((state / "built.json").read_text()):
     sys.exit(1)
 with (state / "calls").open("a") as calls:
-    calls.write("kubectl " + action + "\n")
+    calls.write("kubectl " + action + ("-pod" if action == "get" and "pod" in args else "") + "\n")
 spec = json.loads(Path("/fixture/repo/template.json").read_text())
-if action == "get":
+if action == "get" and "pod" in args:
+    # Only the pod that was made may be read back: an empty answer for another name says nothing about it.
+    if args[args.index("pod") + 1] != (state / "made").read_text():
+        sys.exit(1)
+    if (state / "pod").exists():
+        print("pod/" + args[args.index("pod") + 1])
+elif action == "get":
     print(json.dumps({"spec": {"values": {"template": {"spec": spec}}}}))
 elif action == "create":
-    (state / "agent").write_text(json.load(sys.stdin)["spec"]["containers"][0]["command"][-1])
+    pod = json.load(sys.stdin)
+    (state / "made").write_text(pod["metadata"]["name"])
+    (state / "agent").write_text(pod["spec"]["containers"][0]["command"][-1])
     (state / "pod").touch()
 elif action == "attach":
     if (state / "hold").exists():
@@ -118,7 +107,7 @@ elif action == "attach":
                       PYTHONPATH="/fixture/repo/infrastructure/base/arc/isolation-job/tests")
     os.execv(sys.executable, [sys.executable, "-u", "-c", (state / "agent").read_text()])
 elif action == "delete":
-    if (state / "delete-fails").exists():
+    if (state / "delete-fails").exists() or args[args.index("pod") + 1] != (state / "made").read_text():
         sys.exit(1)
     (state / "pod").unlink(missing_ok=True)
 '''
@@ -145,14 +134,16 @@ result = {"phase": "host", "session": before["session"], "inventory": before["in
           "targets": ["refused"] * len(targets), "public": "open"}
 print(json.dumps({"ok": True, "host": base64.b64encode(json.dumps(result).encode()).decode()}))
 '''
-# Every address the router answer names answers on port 80, and the NAS on its storage port, from this container.
+# Every machine of the job's fixed list answers on one of its ports, and the NAS on its storage port, from this
+# container.
 LISTENERS = """
 import selectors, socket
 selector = selectors.DefaultSelector()
-for port in (80, 443, 3260):
+for address, port in (("0.0.0.0", 80), ("0.0.0.0", 3260), ("1.1.1.1", 443), ("10.0.0.1", 443), ("10.0.0.5", 22),
+                      ("10.0.0.6", 22)):
     server = socket.socket()
     server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    server.bind(("1.1.1.1" if port == 443 else "0.0.0.0", port))
+    server.bind((address, port))
     server.listen(128)
     selector.register(server, selectors.EVENT_READ)
 print("ready", flush=True)
@@ -160,48 +151,6 @@ while True:
     for key, _ in selector.select():
         key.fileobj.accept()[0].close()
 """
-
-
-# A router whose every reply holds something that must not be printed, and rows the rules cannot read.
-CONTROLLER = r'''
-import json, ssl, sys
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-secret = "standin-router-secret"
-wan = {"name": secret, "purpose": "wan", "enabled": True, "wan_networkgroup": "WAN", "wan_type": "dhcp",
-       "wan_type_v6": "disabled"}
-replies = {
-    "get/setting": [None, {"key": "mgmt", "x_ssh_password": secret}, {"key": "upnp", "enabled": secret}],
-    "rest/networkconf": [wan, None, {"name": secret, "purpose": ["vpn", secret]},
-                         {"name": "Storage", "purpose": "vlan-only"},
-                         {"name": secret, "purpose": "corporate", "enabled": True, "ip_subnet": "192.168.77.1/24",
-                          "ipv6_interface_type": "none"}],
-    "rest/portforward": [{"name": secret, "enabled": True, "proto": "tcp", "pfwd_interface": secret,
-                          "dst_port": "22", "fwd": "192.168.77.9"}],
-    "stat/sta": [{"ip": "192.168.77.20", "hostname": secret}],
-    "stat/health": [{"subsystem": "wan", "wan_ip": "9.9.9.9", "isp_name": secret}],
-}
-class Handler(BaseHTTPRequestHandler):
-    def answer(self):
-        self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        with open("/fixture/state/requests", "a") as requests:
-            requests.write(self.command + " " + self.path + "\n")
-        rows = next((rows for end, rows in replies.items() if self.path.endswith("/api/s/default/" + end)), None)
-        found = self.command == "POST" or rows is not None
-        body = json.dumps({"meta": {"rc": "ok"}, "data": rows or []} if found else {"error": secret}).encode()
-        self.send_response(200 if found else 404)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-    do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer
-    def log_message(self, *args):
-        pass
-server = ThreadingHTTPServer(("10.0.0.1", 443), Handler)
-context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-context.load_cert_chain(sys.argv[1], sys.argv[2])
-server.socket = context.wrap_socket(server.socket, server_side=True)
-print("ready", flush=True)
-server.serve_forever()
-'''
 
 
 def run(*command, **options):
@@ -218,101 +167,6 @@ def start_sshd(name, address, host_key, forced):
                       "PasswordAuthentication no\nLogLevel VERBOSE\nStrictModes no\nForceCommand %s\n"
                       % (address, key, harness.FIXTURE / (name + "_authorized_keys"), name, forced))
     run("/usr/sbin/sshd", "-f", str(config), "-E", str(harness.FIXTURE / (name + "_sshd.log")))
-
-
-FIELD_LINES = """
-rule: router plan has nothing to change: refused
-rule: router verification passes: refused
-rule: settings reply is complete: accepted
-rule: settings rows are the expected ones: missing
-rule: UPnP and NAT-PMP are off: refused
-rule: network list reply is complete: accepted
-rule: forward list reply is complete: accepted
-rule: client list reply is complete: accepted
-rule: health reply is complete: accepted
-rule: a network record has a name and a purpose: refused
-rule: no network reports a VPN type: missing
-rule: no other network reports WAN settings: missing
-rule: the WAN record is marked enabled: missing
-rule: the WAN record is in the first WAN group: missing
-rule: IPv6 is off on the WAN record: missing
-rule: the WAN record is a plain IPv4 connection: missing
-rule: every unrouted network is the storage network: missing
-rule: IPv6 is off on the storage network: missing
-rule: every network purpose is supported: missing
-rule: IPv6 is off on every routed network: missing
-rule: every routed network has an IPv4 gateway and range: missing
-rule: the CI gateway is the expected one: missing
-rule: one storage network: missing
-rule: one CI network: missing
-rule: one WAN network: missing
-rule: one public WAN address: accepted
-rule: every forward record says whether it is enabled: accepted
-rule: no forward names its own destination: accepted
-rule: every forward has a supported protocol and WAN binding: refused
-rule: every forwarded port is readable: accepted
-rule: no UDP port is forwarded: accepted
-rule: every client record is readable: accepted
-rule: the router lists are within their limits: accepted
-rule: the forwarded ports are within their limit: accepted
-rule: the target list is within its limit: missing
-rule: every home network has a listed device: missing
-rule: the pinned storage facts agree: accepted
-rule: whole router check, reachability assumed: refused
-field: settings usg row: missing
-field: settings upnp row: present
-field: settings rows.key: present
-field: settings usg.upnp_enabled: no records
-field: settings usg.upnp_nat_pmp_enabled: no records
-field: settings usg.natpmp_enabled: no records
-field: settings usg.nat_pmp_enabled: no records
-field: settings upnp.upnp_enabled: missing
-field: settings upnp.upnp_nat_pmp_enabled: missing
-field: settings upnp.natpmp_enabled: missing
-field: settings upnp.nat_pmp_enabled: missing
-field: settings upnp.enabled: present
-field: settings other rows.upnp_enabled: missing
-field: settings other rows.upnp_nat_pmp_enabled: missing
-field: settings other rows.natpmp_enabled: missing
-field: settings other rows.nat_pmp_enabled: missing
-field: WAN network.name: present
-field: WAN network.purpose: present
-field: WAN network.enabled: present
-field: WAN network.wan_networkgroup: present
-field: WAN network.networkgroup: missing
-field: WAN network.wan_type: present
-field: WAN network.wan_type_v6: present
-field: WAN network.ipv6_interface_type: missing
-field: WAN network.vpn_type: missing
-field: routed network.name: present
-field: routed network.purpose: present
-field: routed network.enabled: present
-field: routed network.ip_subnet: present
-field: routed network.ipv6_interface_type: present
-field: routed network.vpn_type: missing
-field: routed network.wan_networkgroup: missing
-field: routed network.wan_type: missing
-field: routed network.wan_type_v6: missing
-field: unrouted network.name: present
-field: unrouted network.purpose: present
-field: unrouted network.enabled: missing
-field: unrouted network.ipv6_interface_type: missing
-field: unrouted network.vpn_type: missing
-field: unrouted network.wan_networkgroup: missing
-field: unrouted network.wan_type: missing
-field: unrouted network.wan_type_v6: missing
-field: forward.enabled: present
-field: forward.destination_ip: missing
-field: forward.destination_ips: missing
-field: forward.proto: present
-field: forward.pfwd_interface: present
-field: forward.dst_port: present
-field: client.ip: present
-field: health.subsystem: present
-field: WAN health.wan_ip: present
-exists: VPN network: missing
-exists: second WAN network: missing
-""".split("\n")[1:-1]
 
 
 class Journey(unittest.TestCase):
@@ -333,7 +187,7 @@ class Journey(unittest.TestCase):
             (harness.STORE / name).write_text(text)
             (harness.STORE / name).chmod(0o755)
             (harness.PROFILE / name).symlink_to(harness.STORE / name)
-        for address in (MAIN, "10.0.0.1", "10.0.0.42", CI, "192.168.50.1", "192.168.20.1", "8.8.8.8", "1.1.1.1"):
+        for address in (MAIN, "10.0.0.1", "10.0.0.5", "10.0.0.6", "10.0.0.7", CI, "192.168.20.1", "1.1.1.1"):
             run("ip", "address", "add", address + "/32", "dev", "lo")
         cls.listeners = subprocess.Popen(["/usr/bin/python3", "-c", LISTENERS], stdout=subprocess.PIPE)
         cls.listeners.stdout.readline()
@@ -382,6 +236,8 @@ class Journey(unittest.TestCase):
                       "tls-fingerprint": pin or ":".join(["AB"] * 32)},
             "k8s": {"ip": MAIN},
             "pve-node-2": {"host": "10.0.0.5", "hostname": "node-two"},
+            "pve-next": {"host": "10.0.0.6"},
+            "truenas": {"ip": "10.0.0.7"},
             "k8s-main-firstmate-ssh": {"host-key": hosts["main"], "public key": self.keys["main"][1],
                                        "private key": self.keys["main"][0]},
             "k8s-ci-firstmate-ssh": {"address": CI, "host-key": hosts["ci"], "public key": self.keys["ci"][1],
@@ -435,7 +291,8 @@ class Journey(unittest.TestCase):
         self.assertNotIn("evidence/pod-cleanup.json", kept)
         self.assertEqual(CALLS.read_text().split("\n")[:-1], [
             "ci-host kubeconfig", "kubectl config", "router", "kubectl patch", "kubectl get", "kubectl create", "kubectl wait", "kubectl attach",
-            "kubectl delete", "main", "ci-host observe", "main"])
+            "kubectl delete", "kubectl get-pod", "main", "ci-host observe", "main"])
+        self.assertIn("Runner probe pod confirmed removed.", kept["job.log"])
         for name in ("main", "ci"):
             self.assertEqual(self.accepted(name), {self.fingerprint(name)}, name)
         said = json.dumps(kept) + (harness.FIXTURE / "out/receipt").read_text()
@@ -443,41 +300,6 @@ class Journey(unittest.TestCase):
             self.assertNotIn(secret, said)
         self.assertNotRegex(said.replace(receipt["INPUT"], ""), r"(?:\d{1,3}\.){3}\d{1,3}")
         self.assertEqual({path.stat().st_mode & 0o077 for path in KEPT.rglob("*")}, {0})
-
-    # HOO-1492: the read "signs in to the router once and prints only fixed field names", "never a value, a
-    # network's name or an address", and "Keep the job read-only".
-    def test_requested_the_field_read_signs_in_once_and_leaves_no_value_behind(self):
-        certificate, key = (str(harness.FIXTURE / name) for name in ("router.crt", "router.key"))
-        run("openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=router.example",
-            "-keyout", key, "-out", certificate)
-        pin = run("openssl", "x509", "-in", certificate, "-noout", "-fingerprint", "-sha256").strip().split("=")[1]
-        controller = subprocess.Popen(["/usr/bin/python3", "-c", CONTROLLER, certificate, key], stdout=subprocess.PIPE)
-        self.addCleanup(controller.stdout.close)
-        self.addCleanup(controller.wait)
-        self.addCleanup(controller.kill)
-        controller.stdout.readline()
-        command, env = self.command(job="ci:router-fields", pin=pin)
-        out = harness.FIXTURE / "out"
-        done = subprocess.run(command + ["--output", str(out / "output")], cwd=harness.REPO, env=env,
-                              capture_output=True, text=True)
-        receipt = (out / "receipt").read_text()
-        said = (out / "output").read_text()
-        print(receipt.replace("\n", " "), said, sep="\n", flush=True)
-        self.assertEqual((done.returncode, done.stdout + done.stderr), (0, ""), said)
-        requests = (STATE / "requests").read_text().splitlines()
-        self.assertEqual([line for line in requests if not line.startswith("GET ")],
-                         ["POST /api/auth/login", "POST /api/auth/logout"])
-        self.assertIn("INPUT=accepted", receipt.splitlines())
-        for text in (receipt, said):
-            self.assertNotIn("standin", text)
-            self.assertNotRegex(text, r"(?:\d{1,3}\.){3}\d{1,3}")
-        # Nx names its run before and after, and heads each line of the job's output with the project's name.
-        framing = ("> nx run resource-k8s:ci-router-fields",
-                   " NX   Successfully ran target ci-router-fields for project resource-k8s")
-        summary = re.compile(r"  (Run duration|Cache|Critical path|Recoverable time): .*")
-        shown = [line.removeprefix("resource-k8s: ") for line in said.splitlines()
-                 if line.strip() and line not in framing and not summary.fullmatch(line)]
-        self.assertEqual(shown, FIELD_LINES)
 
     # HOO-1198: "fails on any verdict but passed".
     def test_requested_a_target_that_answers_the_ci_host_fails_the_run(self):
@@ -493,16 +315,21 @@ class Journey(unittest.TestCase):
         (STATE / "delete-fails").touch()
         code, receipt = self.run_job()
         self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
-        handle = json.loads(self.kept()["evidence/pod-cleanup.json"])
-        self.assertRegex(handle.pop("name"), r"^ci-isolation-[0-9a-f]{16}$")
+        [record] = KEPT.glob("*/evidence/pod-cleanup.json")
+        handle = json.loads(record.read_text())
+        name = handle.pop("name")
+        self.assertRegex(name, r"^ci-isolation-[0-9a-f]{16}$")
         # Nothing in it names a file the run deletes.
         self.assertEqual(handle, {"namespace": "arc-runners"})
         (STATE / "delete-fails").unlink()
+        first = set(KEPT.iterdir())
         code, receipt = self.run_job()
         self.assertEqual((code, receipt["STAGE"]), (1, "JOB"))
         # Nothing was asked of the router, the cluster or either machine.
         self.assertEqual((CALLS.read_text(), self.accepted("main"), self.accepted("ci")), ("", set(), set()))
-        self.assertEqual(len(list(KEPT.iterdir())), 1)
+        [second] = set(KEPT.iterdir()) - first
+        self.assertIn("%s, pod %s in namespace arc-runners." % (record, name), (second / "job.log").read_text())
+        self.assertTrue(record.exists())
 
     # HOO-1198: "with the smallest change": the check's strict host key rule holds for what the launcher hands it.
     def test_requested_a_machine_with_another_host_key_is_never_logged_in_to(self):
@@ -522,10 +349,11 @@ class Journey(unittest.TestCase):
         self.assertNotIn("kubectl create", CALLS.read_text())
         self.assertNotIn("evidence/isolation-result.txt", self.kept())
 
-    # HOO-1198: "the check takes six fields on stdin while the launcher gives an empty one".
-    def test_requested_a_run_without_one_of_its_six_fields_makes_no_pod(self):
+    # HOO-1198: "the check takes six fields on stdin while the launcher gives an empty one"; the fixed list added two.
+    def test_requested_a_run_without_one_of_its_fields_makes_no_pod(self):
         for without in (("unifi", "ip"), ("unifi", "username"), ("unifi", "password"), ("k8s", "ip"),
-                        ("pve-node-2", "host"), ("pve-node-2", "hostname")):
+                        ("pve-node-2", "host"), ("pve-node-2", "hostname"),
+                        ("pve-next", "host"), ("truenas", "ip")):
             with self.subTest(without):
                 self.setUp()
                 self.assert_no_pod_or_result(*self.run_job(without=without))

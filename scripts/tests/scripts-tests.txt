@@ -17,7 +17,6 @@ python3 tests/docs-check.test.py
 python3 tests/push-check.test.py
 python3 tests/home-ops-scope.test.py
 python3 tests/home-ops-b2-read.test.py
-python3 tests/save-probe-inventory.test.py
 ./tests/home-ops-launcher.test.sh
 ./tests/home-ops-jobs.test.sh
 ./tests/home-ops-changing-jobs.test.sh

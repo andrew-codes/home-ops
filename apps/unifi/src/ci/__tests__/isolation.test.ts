@@ -8,7 +8,7 @@ import type { FirewallPolicyBody } from "@ha/unifi-client"
 import type { Connection } from "../../test-support/decide"
 import { decidedBy } from "../../test-support/decide"
 import { run } from "../run"
-import { NODE, fakeController } from "../test-support/controller"
+import { NODE, fakeController, fakeReach } from "../test-support/controller"
 
 /** Zones beside the in-memory controller's own, one of them unheard of. */
 const MORE_ZONES = [
@@ -122,6 +122,7 @@ const applied = async () => {
     node: NODE,
     env: { UNIFI_CI: "apply" },
     out: () => undefined,
+    reach: fakeReach(),
   })
   const policies = [...controller.state.policies].sort(
     (a, b) => a.index - b.index,

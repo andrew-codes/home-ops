@@ -447,7 +447,6 @@ the next `deploy` puts the same signed build back.
 | `mac-mini:deploy-crew-signing`               | yes              | yes          |                                                                                       | no         |
 | `mac-mini:deploy-unreal-tools`               | yes              | yes          | the full path on the Mac of Xcode's `.xip` (required)                                 | no         |
 | `ci:network-isolation`                       | yes              | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | no         |
-| `ci:router-fields`                           | no               | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | yes        |
 | `mac-mini:verify`                            | no               | yes          |                                                                                       | yes        |
 | `<machine>:ssh-check`                        | no               | yes          |                                                                                       | yes        |
 | `k8s-main:iscsi-verify`                      | no               | yes          | `confirmed`, the cables are in (required)                                             | yes        |
@@ -458,7 +457,7 @@ the next `deploy` puts the same signed build back.
 | `windows-ci:deploy`                          | yes              | yes          |                                                                                       | no         |
 | `windows-ci:deploy-reset`                    | yes              | yes          | the router's MAC address                                                              | no         |
 | `windows-ci:filter-check`                    | no               | yes          | the router's MAC address                                                              | yes        |
-| `windows-ci:probe`                           | yes              | yes          |                                                                                       | no         |
+| `windows-ci:probe`                           | yes              | yes          | `CI_MACBOOK_IPS`, as for `unifi:ci-verify`                                            | no         |
 | `windows-ci:verify`                          | no               | yes          |                                                                                       | yes        |
 | `windows-ci:reset-timing`                    | no               | yes          |                                                                                       | yes        |
 | `mac-mini:deploy-repository`                 | yes              | yes          |                                                                                       | no         |
@@ -493,8 +492,9 @@ PyPI, when they are missing.
 [The Mac mini README](../../apps/mac-mini/README.md#tools-for-unreal-engine) says what it installs and when it reads
 the `.xip`.
 
-`ci:network-isolation` changes only the CI cluster, where it makes one probe pod and removes it. It keeps its
-results on firstmate, since a changing job returns only its receipt
+`ci:network-isolation` changes only the CI cluster, where it makes one probe pod and removes it. A lost connection or
+a killed job can leave that pod: its deadline stops it, but it stays until deleted. While the run's record of it is
+kept, the job starts no check. It keeps its results on firstmate, since a changing job returns only its receipt
 ([CI isolation job](../../infrastructure/base/arc/isolation-job/README.md)).
 
 No job deploys the backup server from a phone. The `pbs:deploy` entry is not marked for firstmate, and Andrew
@@ -532,7 +532,7 @@ normalization keeps only the key type and data, followed by a newline; comments 
 checksum. A missing or different key stops the job before it reads 1Password. The verification job needs no handoffs.
 A separate Windows setup follows; these Mac jobs create no Windows account or authorized key.
 
-The receipt holds the job, the revision, whether the job changes anything, its `--input` (`accepted` in its place for `ci:router-fields`, whose input is addresses), the stage,
+The receipt holds the job, the revision, whether the job changes anything, its `--input` (`accepted` in its place for `windows-ci:probe`, whose input is addresses), the stage,
 the `FIELD` (`item/field`, or a kept value's variable), `TOOL` or `FILE` that stopped it, if one did, and the exit status. It is an unsigned log written by the same user, not proof against tampering;
 Infinitary records the approval and use separately.
 
@@ -610,19 +610,12 @@ These jobs take [`resources/windows-ci`](../../resources/windows-ci/README.md) f
 proven one. No job does what comes before them. In Andrew's Terminal, first do steps 1 to 3 of the
 [run order](../../resources/windows-ci/README.md#run-order): the CI network, then `pve:deploy` and its
 read-back of the nightly backup job against the expected result kept in the Home Ops private space, then the product key. `provision` changes things
-through `pve-next`, so it stays there too, as do two steps after it:
+through `pve-next`, so it stays there too, as does one step after it:
 
 1. `OP_VAULT=home-ops yarn nx run resource-windows-ci:provision --diskStorage=<storage>`.
 2. [`set-up-firstmate-keys`](#firstmates-own-keys), so that `windows-ci-firstmate-ssh` holds the VM's key and
    `k8s-main` has the probe's `storage-check` login.
    Run it before the first `deploy`: it skips the VM once a clean snapshot exists.
-3. [`build-probe-inventory`](build-probe-inventory) builds the probe's target list and saves it as
-   `windows-ci/probe-inventory`. Run it from a clone of `main`, after step 2, because it reads the router as
-   [`ci:network-isolation`](../../infrastructure/base/arc/isolation-job/README.md) does, and the router's rules admit
-   firstmate only once `set-up-firstmate-keys` has run. It needs `yarn`, and `CI_MACBOOK_IPS` where this computer
-   reaches the router over Tailscale. Run it again after a change to the home network.
-   [What the list holds](../../resources/windows-ci/README.md#the-probes-target-list) says which targets it takes
-   and when it saves nothing.
 
 Then the jobs, in this order, each with
 `scripts/bin/with-home-ops-secrets --revision <full-commit-id> --receipt <absolute-new-receipt-path>` and:
@@ -633,9 +626,12 @@ Then the jobs, in this order, each with
 | 5     | `--job windows-ci:deploy`                                     | a `NOTE=Saved the snapshot` line. A watchdog note says why it cancelled                     |
 | 6     | `--job windows-ci:deploy-reset --input <MAC>`                 | a `NOTE=The reset service is installed` line                                                |
 | 7     | `--job windows-ci:filter-check --input <MAC> --output <path>` | `PASS` for every check in the output, `the reset service is held` among them, and no `FAIL` |
-| 8     | `--job windows-ci:probe`                                      | a `NOTE=The probe passed` line                                                              |
+| 8     | `--job windows-ci:probe --input <addresses>`                  | a `NOTE=The probe passed` line                                                              |
 | 9     | `--job windows-ci:verify --output <path>`                     | `PASS` for every check in the output, and no `FAIL`                                         |
 | 10    | `--job windows-ci:reset-timing --output <path>`               | a `total` line in the output                                                                |
+
+`<addresses>` is what `unifi:ci-verify` takes. `probe` runs that check itself, before it holds, probes or
+releases anything.
 
 The session that runs the jobs reads the address from step 4's output and passes it as `<MAC>`; nobody types it.
 
@@ -669,23 +665,23 @@ there are.
 A job is one entry of [`home-ops-jobs.json`](home-ops-jobs.json), added in the change that adds its
 code, and reviewed like code: what it names is what it can read.
 
-| Key                | Meaning                                                                                                                                                                                                                                                                                                                                                                       |
-| ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `changes`          | Required. Whether the job changes anything                                                                                                                                                                                                                                                                                                                                    |
-| `firstmate`        | Whether it may run on firstmate. Never for the classes above. Needs a row in `FIRSTMATE_ROUTES`                                                                                                                                                                                                                                                                               |
-| `timeoutSeconds`   | Required. At most 1800, apart from the two jobs in the launcher's `LONGER_SECONDS`                                                                                                                                                                                                                                                                                            |
-| `target`/`command` | One of them: an Nx target, or a command run from the repository root                                                                                                                                                                                                                                                                                                          |
-| `reads`            | `op://` references the job may `op read`                                                                                                                                                                                                                                                                                                                                      |
-| `inputReads`       | By `--input` value, more references that only a run with that input reads and needs                                                                                                                                                                                                                                                                                           |
-| `publicKeys`       | References among those that must hold one public key line, checked before the job starts. The key fields of `files` are checked without it                                                                                                                                                                                                                                    |
-| `sshKeys`          | `op://.../private key?ssh-format=openssh` references loaded into the job's agent                                                                                                                                                                                                                                                                                              |
-| `env`              | Environment variables. `{field:op://...}`, `{file:name}`, `{agent}` and `{state:name}` are filled in. A state file outlasts the run                                                                                                                                                                                                                                           |
-| `tools`            | Programs from the table above, which the job finds on its `PATH`                                                                                                                                                                                                                                                                                                              |
-| `files`            | Files made for the job: `publicKey`, `fingerprint`, or `host` and `hostKey` (known_hosts, or a list of them for more machines), with the `olderHostKey` that [`machines.json`](../../packages/ssh-public-keys/machines.json) gives the machine, read only while `hostKey` is missing or empty. `private` for a field only its owner reads. `sha256` for one the run is handed |
-| `notes`            | Whether the receipt takes the lines the job writes to the file named by `HOME_OPS_NOTES`                                                                                                                                                                                                                                                                                      |
-| `args`             | Arguments. `{file:name}`, `{agent}` and `{input}` are filled in, never a field                                                                                                                                                                                                                                                                                                |
-| `input`            | One checked, non-secret value: `pattern`, and `env` or `option` for where it goes                                                                                                                                                                                                                                                                                             |
-| `output`           | Allow `--output`. Only with `changes` false                                                                                                                                                                                                                                                                                                                                   |
+| Key                | Meaning                                                                                                                                                                                                                                                                                                                           |
+| ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `changes`          | Required. Whether the job changes anything                                                                                                                                                                                                                                                                                        |
+| `firstmate`        | Whether it may run on firstmate. Never for the classes above. Needs a row in `FIRSTMATE_ROUTES`                                                                                                                                                                                                                                   |
+| `timeoutSeconds`   | Required. At most 1800, apart from the two jobs in the launcher's `LONGER_SECONDS`                                                                                                                                                                                                                                                |
+| `target`/`command` | One of them: an Nx target, or a command run from the repository root                                                                                                                                                                                                                                                              |
+| `reads`            | `op://` references the job may `op read`                                                                                                                                                                                                                                                                                          |
+| `inputReads`       | By `--input` value, more references that only a run with that input reads and needs                                                                                                                                                                                                                                               |
+| `publicKeys`       | References among those that must hold one public key line, checked before the job starts. The key fields of `files` are checked without it                                                                                                                                                                                        |
+| `sshKeys`          | `op://.../private key?ssh-format=openssh` references loaded into the job's agent                                                                                                                                                                                                                                                  |
+| `env`              | Environment variables. `{field:op://...}`, `{file:name}`, `{agent}` and `{state:name}` are filled in. A state file outlasts the run                                                                                                                                                                                               |
+| `tools`            | Programs from the table above, which the job finds on its `PATH`                                                                                                                                                                                                                                                                  |
+| `files`            | Files made for the job: `publicKey`, `fingerprint`, or `host` and `hostKey` (known_hosts, or a list of them for more machines), with the `olderHostKey` that [`machines.json`](../../packages/ssh-public-keys/machines.json) gives the machine, read only while `hostKey` is missing or empty. `sha256` for one the run is handed |
+| `notes`            | Whether the receipt takes the lines the job writes to the file named by `HOME_OPS_NOTES`                                                                                                                                                                                                                                          |
+| `args`             | Arguments. `{file:name}`, `{agent}` and `{input}` are filled in, never a field                                                                                                                                                                                                                                                    |
+| `input`            | One checked, non-secret value: `pattern`, and `env` or `option` for where it goes                                                                                                                                                                                                                                                 |
+| `output`           | Allow `--output`. Only with `changes` false                                                                                                                                                                                                                                                                                       |
 
 References name items by title; the launcher turns them into IDs.
 

@@ -4,7 +4,7 @@
 // and public UniFi clients report it refuses a return rule for anything but an
 // allow to a zone other than External and Gateway.
 import type { Row } from "../test-support/controller"
-import { NODE, fakeController } from "../test-support/controller"
+import { NODE, fakeController, fakeReach } from "../test-support/controller"
 import { run as runCi } from "../run"
 
 type Controller = ReturnType<typeof fakeController>
@@ -28,6 +28,7 @@ const apply = (controller: Controller, computers: string[]) =>
     node: NODE,
     env: { UNIFI_CI: "apply" },
     out: () => undefined,
+    reach: fakeReach(),
   })
 
 const broken = (policy: Row): string[] => {

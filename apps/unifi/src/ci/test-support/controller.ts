@@ -279,5 +279,22 @@ const fakeController = (options: Options = {}) => {
   return { state, session: session as unknown as UnifiSession }
 }
 
+/** The wake connection without a network: `onPause` is the controller catching up. */
+const fakeReach = (onPause: (pauses: number) => void = () => undefined) => {
+  const connected: string[] = []
+  const pauses: number[] = []
+  return {
+    connected,
+    pauses,
+    connect: async (address: string): Promise<void> => {
+      connected.push(address)
+    },
+    pause: async (ms: number): Promise<void> => {
+      pauses.push(ms)
+      onPause(pauses.length)
+    },
+  }
+}
+
 export type { Options, Row, State, Write }
-export { NODE, NODE_PORT, fakeController }
+export { fakeReach, NODE, NODE_PORT, fakeController }

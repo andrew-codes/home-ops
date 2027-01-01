@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import pwd
+import re
 import sys
 import tempfile
 import time
@@ -18,13 +19,17 @@ FIELDS = {
     'k8s': 'op://home-ops/k8s/ip',
     'nodeHost': 'op://home-ops/pve-node-2/host',
     'nodeName': 'op://home-ops/pve-node-2/hostname',
+    'pveNext': 'op://home-ops/pve-next/host',
+    'nas': 'op://home-ops/truenas/ip',
 }
 # The account's home as the system records it: the job's HOME goes with the run.
 STATE = Path(pwd.getpwuid(os.getuid()).pw_dir) / '.local/state/home-ops/ci-isolation'
 
 
 def unconfirmed(state):
-    """The cleanup handles earlier runs left: each names a probe pod that may still exist."""
+    """The cleanup handles earlier runs left: each names a probe pod that may still exist.
+    The launcher runs one changing job at a time, so only the job's own process can read them with no run coming
+    between."""
     return sorted(state.glob('*/evidence/pod-cleanup.json'))
 
 
@@ -58,9 +63,6 @@ def kubeconfig(address, agentsock, identity, known_hosts):
 def main():
     os.umask(0o077)
     STATE.mkdir(parents=True, exist_ok=True)
-    if unconfirmed(STATE):
-        print('An earlier run left its runner pod cleanup unconfirmed; no new run starts.', file=sys.stderr)
-        return 1
     folder = Path(tempfile.mkdtemp(prefix=time.strftime('%Y%m%dT%H%M%SZ-', time.gmtime()), dir=STATE))
     evidence = folder / 'evidence'
     evidence.mkdir()
@@ -68,6 +70,20 @@ def main():
     with open(folder / 'job.log', 'wb') as log:
         os.dup2(log.fileno(), 1)
         os.dup2(log.fileno(), 2)
+    kept = unconfirmed(STATE)
+    for handle in kept:
+        # The log repeats a name only in the shape `runner.run` writes: anything else could be an address or a secret.
+        try:
+            record = json.loads(handle.read_text())
+            name = record['name']
+            if record != {'name': name, 'namespace': 'arc-runners'} or not re.fullmatch('ci-isolation-[0-9a-f]{16}', name):
+                raise ValueError()
+            pod = 'pod %s in namespace arc-runners' % name
+        except (OSError, ValueError, KeyError, TypeError):
+            pod = 'which is not one this job writes'
+        print('No check starts while this cleanup record is kept: %s, %s.' % (handle, pod), file=sys.stderr)
+    if kept:
+        return 1
     agentsock = os.environ['SSH_AUTH_SOCK']
     host = (os.environ['HOME_OPS_HOST_IDENTITY'], os.environ['HOME_OPS_HOST_KNOWN_HOSTS'])
     try:
