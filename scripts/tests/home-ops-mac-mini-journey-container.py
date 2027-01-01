@@ -38,8 +38,11 @@ AGENT = MAC / "home/Library/LaunchAgents/com.getinfinitary.infinitary.work.plist
 UNREAL_STAND_IN = STAND_IN.with_name("unreal-tools-stand-in.sh")
 BREW = Path("/opt/homebrew/bin/brew")
 ARCHIVE = "/Users/operator/Xcode.xip"
-XCODE = re.search(r'^xcode_version: "(.+)"$', (harness.REPO / "apps/mac-mini/src/deployment/vars/main.yml").read_text(),
-                  re.M).group(1)
+DEPLOY_VARS = harness.REPO / "apps/mac-mini/src/deployment/vars/main.yml"
+XCODE, PILLOW, NUMPY = (re.search(r'^%s_version: "?([^"\n]+)' % name, DEPLOY_VARS.read_text(), re.M).group(1)
+                        for name in ("xcode", "pillow", "numpy"))
+# Stands in for PyPI, which this container cannot reach.
+PACKAGES = MAC / "packages"
 # Ansible and the rest of the container keep the real time.
 LAUNCHER_HOOK = """
 import sys, time
@@ -129,6 +132,10 @@ def start_mac(host_key):
     and unreal-tools tests stand in for."""
     run("bash", str(STAND_IN), "setup", str(MAC))
     run("bash", str(UNREAL_STAND_IN), "setup", str(MAC))
+    run("bash", str(UNREAL_STAND_IN), "wheels", str(PACKAGES), PILLOW, NUMPY)
+    # Where devtools puts the account's python3.
+    Path("/etc/profiles/per-user/operator/bin").mkdir(parents=True)
+    Path("/etc/profiles/per-user/operator/bin/python3").symlink_to("/usr/bin/python3")
     Path("/Applications").symlink_to(MAC / "Applications")
     Path("/Library/Developer").mkdir(parents=True)
     Path("/Library/Developer/CommandLineTools").symlink_to(MAC / "CommandLineTools")
@@ -195,6 +202,11 @@ class Journey(unittest.TestCase):
         if replacements != 1:
             raise RuntimeError("The repository host fingerprint was not found once.")
         host_reader.write_text(source)
+        source, replacements = re.subn("^python_package_index: .+$", "python_package_index: file://%s" % PACKAGES,
+                                       DEPLOY_VARS.read_text(), flags=re.M)
+        if replacements != 1:
+            raise RuntimeError("The package index was not found once.")
+        DEPLOY_VARS.write_text(source)
         # A key of the account's own, where ssh looks by itself and where the account's configuration names it.
         account_private, cls.account_public = harness.key_pair("account")
         cls.account = {"id_ed25519": account_private, "config": "Host *\n  IdentityFile %s/id_ed25519\n" % ACCOUNT}
@@ -480,7 +492,7 @@ class Journey(unittest.TestCase):
 
     # HOO-1600: "a reviewed job ... that firstmate can run", which takes "the .xip path as an input" and checks "that
     # Apple signed it before expanding it". "A second run changes nothing." The receipt is all that a changing job
-    # returns, so its notes say what became of Xcode.
+    # returns, so its notes say what became of Xcode. HOO-1611: verify "gets a row that imports both" Pillow and NumPy.
     def test_requested_the_deploy_sets_up_the_tools_for_unreal_engine_from_the_archive_its_input_names(self):
         BREW.unlink()
         BREW.symlink_to(UNREAL_STAND_IN)
@@ -493,7 +505,7 @@ class Journey(unittest.TestCase):
         none = "Xcode none, selected CommandLineTools"
         self.assertEqual((code, receipt["STAGE"], self.notes()),
                          (1, "JOB", ["Stopped at - Require Apples own signature on the Xcode archive", "Before - " + none,
-                                     "After - " + none, "Changed - Epic Games Launcher"]))
+                                     "After - " + none, "Changed - Epic launcher, Python"]))
         self.assertEqual(CALLS.read_text(), "admin: brew reinstall --cask --force epic-games\n")
 
         archive.write_text("apple Xcode.app %s\n" % XCODE)
@@ -531,6 +543,8 @@ class Journey(unittest.TestCase):
         output = harness.FIXTURE / "out/output"
         self.run_job("mac-mini:verify", "--output", str(output), host_key=self.host_public)
         self.assertIn("PASS - the Epic Games Launcher is installed", output.read_text())
+        self.assertIn("PASS - the Python for an Unreal project's scripts imports Pillow %s and NumPy %s" % (PILLOW, NUMPY),
+                      output.read_text())
 
     # "Without ... weakening an SSH check".
     def test_requested_a_mac_with_another_host_key_is_never_logged_in_to(self):

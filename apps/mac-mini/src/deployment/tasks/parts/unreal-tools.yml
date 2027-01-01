@@ -1,7 +1,7 @@
 ---
-# What Unreal Engine needs on this Mac: the Epic Games Launcher, Xcode from an .xip archive that is already on the Mac
-# (xcode_xip), and Xcode's Metal compiler. It needs no password and restarts nothing. A run that stopped anywhere is
-# finished by the next one.
+# What Unreal Engine needs on this Mac: the Epic Games Launcher, a Python with the packages its projects' scripts
+# import, Xcode from an .xip archive that is already on the Mac (xcode_xip), and Xcode's Metal compiler. It needs no
+# password and restarts nothing. A run that stopped anywhere is finished by the next one.
 - name: Set up the tools Unreal Engine needs
   block:
     - name: Read which Xcode is there
@@ -18,6 +18,13 @@
       changed_when: false
       failed_when: false
 
+    - name: Look for the Python environment
+      ansible.builtin.shell: "{{ unreal_tools.python.check }}"
+      become: false
+      register: python_environment
+      changed_when: false
+      failed_when: false
+
     - name: Look for this version of Xcode
       ansible.builtin.shell: "{{ xcode_installed }}"
       become: false
@@ -25,17 +32,27 @@
       changed_when: false
       failed_when: false
 
-    # An app that is replaced goes with everything in it, and so does an old Xcode that a killed deploy left aside. The
-    # folders themselves are compared: a link or another case gives one folder several paths.
-    - name: Require the Xcode archive outside the apps this deploy removes
+    # An app or a Python environment that is replaced goes with everything in it, and so does an old Xcode that a killed
+    # deploy left aside. The archive's path is walked from / with its links followed one at a time, because a link that
+    # lies in such a folder goes too. The folders themselves are compared: another case gives one folder several paths.
+    - name: Require the Xcode archive outside the folders this deploy removes
       ansible.builtin.shell: |
         archive={{ xcode_xip | quote }}
         [ -e "$archive" ] || exit 0
-        folder="$(realpath "$archive")" || exit 1
-        until [ "$folder" = / ]; do
-          folder="$(dirname "$folder")"
-          for app in {{ removed | map('quote') | join(' ') }}; do
-            [ ! "$folder" -ef "$app" ] || { echo "$archive lies in $app. Move it to another folder first." >&2; exit 1; }
+        place= rest="$archive"
+        while [ -n "$rest" ]; do
+          name="${rest%%/*}"
+          rest="${rest#"$name"}"
+          rest="${rest#/}"
+          if link="$(readlink "$place/$name")"; then
+            case "$link" in /*) place= ;; esac
+            rest="$link/$rest"
+            continue
+          fi
+          place="$place/$name"
+          for gone in {{ removed | map('quote') | join(' ') }}; do
+            [ ! "$place" -ef "$gone" ] ||
+              { echo "The path $archive leads through $gone. Move the archive to another folder first." >&2; exit 1; }
           done
         done
       become: false
@@ -44,7 +61,8 @@
       vars:
         removed: >-
           {{ [xcode_replaced] + ([xcode_app] if xcode_present.rc != 0 else [])
-          + ([epic_launcher_app] if epic_launcher.rc != 0 else []) }}
+          + ([epic_launcher_app] if epic_launcher.rc != 0 else [])
+          + ([unreal_python_folder] if python_environment.rc != 0 else []) }}
 
     # Homebrew's install does nothing for a cask it still lists, also when the app itself is gone. Its reinstall also
     # installs a cask it does not list, and --force lets it replace an app folder that has no program.
@@ -57,6 +75,45 @@
         HOMEBREW_NO_INSTALL_CLEANUP: "1"
         HOMEBREW_NO_ANALYTICS: "1"
       when: epic_launcher.rc != 0
+
+    # Before Xcode, whose archive only a person can bring. What is there goes first: a killed deploy can leave half an
+    # environment, and an update of devtools can leave one whose packages are for an older Python. rm removes a link and
+    # not what it leads to, where venv --clear empties the folder behind it. It does follow a link on the way there, so
+    # below the admin's home there can be none.
+    - name: Make the Python environment
+      ansible.builtin.shell: |
+        environment={{ unreal_python_folder | quote }}
+        place="$(dirname "$environment")"
+        until [ "$place" = {{ admin_home | quote }} ]; do
+          [ ! -L "$place" ] ||
+            { echo "$place is a link, so the deploy removes nothing in it. Put a folder in its place." >&2; exit 1; }
+          place="$(dirname "$place")"
+        done
+        rm -rf "$environment" && {{ devtools_runtimes.python3 | quote }} -I -m venv "$environment"
+      become: false
+      register: python_made
+      when: python_environment.rc != 0
+
+    # Wheels only: without one for this Python, pip would build a package here with whatever compiler is selected.
+    # --isolated leaves out pip's variables and the null device its settings files, which can name another folder.
+    - name: Install Pillow and NumPy
+      ansible.builtin.command:
+        argv:
+          - "{{ unreal_python }}"
+          - -I
+          - -m
+          - pip
+          - --isolated
+          - install
+          - --no-cache-dir
+          - --index-url={{ python_package_index }}
+          - "--only-binary=:all:"
+          - pillow=={{ pillow_version }}
+          - numpy=={{ numpy_version }}
+      environment:
+        PIP_CONFIG_FILE: /dev/null
+      become: false
+      when: python_environment.rc != 0
 
     - name: Install Xcode
       when: xcode_present.rc != 0
@@ -284,9 +341,10 @@
       ansible.builtin.debug:
         msg: "{{ notes | join('. ') }}{{ lookup('ansible.builtin.pipe', unreal_tools_note) }}"
       vars:
-        # With every step in it the note has 96 characters, and the receipt leaves out one of more than 100.
+        # With every step in it the note has 98 characters, and the receipt leaves out one of more than 100.
         steps:
-          Epic Games Launcher: "{{ epic_install | default({}) }}"
+          Epic launcher: "{{ epic_install | default({}) }}"
+          Python: "{{ python_made | default({}) }}"
           Xcode: "{{ xcode_install | default({}) }}"
           license: "{{ xcode_license | default({}) }}"
           first launch: "{{ xcode_first_launch | default({}) }}"

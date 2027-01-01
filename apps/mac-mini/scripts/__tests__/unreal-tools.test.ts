@@ -1,10 +1,14 @@
 import { needsAnsible } from "../../../../packages/ansible/testing/needs-ansible"
+import { spawnSync } from "node:child_process"
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -24,6 +28,8 @@ import {
 // signed it before expanding it, install it in /Applications, select it with xcode-select, accept its license and do
 // its first launch. A second run changes nothing." The real tasks and checks run; the programs of macOS are
 // fixtures/unreal-tools-stand-in.sh, whose python3 refuses, as macOS's does, while a selected Xcode has no license.
+// Intent (HOO-1611): "installs Pillow and NumPy for the python3 that ... Python tests run there", "Pin both versions",
+// "A second run changes nothing". The real venv and pip run, on small packages of those names from a local folder.
 const setUp = [
   "root: xcodebuild -license accept",
   "root: xcodebuild -runFirstLaunch",
@@ -58,6 +64,21 @@ const installed = (mac: Mac) =>
   /<string>(.*)<\/string>/.exec(
     read(mac, "Applications/Xcode.app/Contents/Info.plist") ?? "",
   )?.[1]
+const python = "home/.local/share/mac-mini/python"
+/** The versions of Pillow and NumPy that a script gets, with each path of its Python that leads out of the environment. */
+const packages = (mac: Mac) =>
+  spawnSync(
+    path.join(mac.root, python, "bin/python3"),
+    [
+      "-B",
+      "-c",
+      "import os, sys, numpy, PIL.Image; own = os.path.realpath(sys.argv[1]); " +
+        "print(PIL.__version__, numpy.__version__, *(p for p in (sys.prefix, PIL.__file__, numpy.__file__) " +
+        "if not os.path.realpath(p).startswith(own)))",
+      path.join(mac.root, python),
+    ],
+    { encoding: "utf8" },
+  ).stdout?.trim()
 /** What is on the Mac, and what a deploy may leave behind of its own work. */
 const stateOf = (mac: Mac) => ({
   xcode: installed(mac),
@@ -71,12 +92,15 @@ const stateOf = (mac: Mac) => ({
       "Applications/Epic Games Launcher.app/Contents/MacOS/EpicGamesLauncher",
     ),
   ),
+  packages: packages(mac),
   leftOver: ["tmp", "home/Library/Caches", "Applications"]
     .flatMap((place) => {
       const found = path.join(mac.root, place)
       return existsSync(found) ? readdirSync(found) : []
     })
-    .filter((name) => !["Xcode.app", "Epic Games Launcher.app"].includes(name)),
+    .filter((name) => !["Xcode.app", "Epic Games Launcher.app"].includes(name))
+    // Where the settings of the account's own pip send its packages and its cache.
+    .concat(existsSync(path.join(mac.root, "shared")) ? ["shared"] : []),
 })
 const ready = {
   xcode: "27.3",
@@ -85,6 +109,7 @@ const ready = {
   metal: "27.3",
   selected: "Applications/Xcode.app/Contents/Developer",
   epic: true,
+  packages: "13.0.0 2.5.5",
   leftOver: [],
 }
 
@@ -109,8 +134,10 @@ suite("the unreal-tools part", () => {
   // Fifteen chosen states of Xcode that a deploy which stopped, or an older deploy, can leave: none, another version
   // or the planned one, for each what was done for it, and an old Xcode that a killed deploy left moved aside, with and
   // without the new one in its place. An Xcode is only ever selected with its license accepted. The steps for the
-  // toolchain and the launcher do not depend on Xcode's state, so those two alternate over the states: this does not
-  // run every combination of them.
+  // toolchain, the launcher and the Python environment do not depend on Xcode's state, so those alternate over the
+  // states: this does not run every combination of them. The environment has 12: finished, none, what a deploy that
+  // stopped, a deploy with other versions or an update of devtools' Python leaves, and packages or a Python from
+  // elsewhere.
   const setups = [
     [],
     ["first-launch"],
@@ -130,6 +157,20 @@ suite("the unreal-tools part", () => {
     ...state,
     ...(index % 2 ? ["metal"] : []),
     ...[["epic"], ["epic-gone"], [], ["epic-empty"]][index % 4],
+    ...[
+      ["python"],
+      [],
+      ["python-empty"],
+      ["python-bare"],
+      ["python-half"],
+      ["python-older"],
+      ["python-unloadable"],
+      ["python-gone"],
+      ["python-replaced"],
+      ["python-outside"],
+      ["python-other"],
+      ["python-borrowed"],
+    ][index % 12],
   ])
 
   it("finishes the setup from each of 15 states a stopped deploy can leave, and then changes nothing", () => {
@@ -171,7 +212,7 @@ suite("the unreal-tools part", () => {
   // Epic's upgrade installed its new launcher in the account's Applications folder, and the app that the deploy had
   // installed ended in the Trash. A deploy that put the old one back would never come to "a second run changes nothing".
   it("keeps the launcher that Epic's upgrade put in the account's folder, and counts no app in the Trash or of another developer", () => {
-    const done = [...finished, "metal"]
+    const done = [...finished, "metal", "python"]
     const cases: [string[], boolean][] = [
       [["epic-moved", "epic-trashed"], false],
       [["epic-moved", "finder-info"], false],
@@ -260,6 +301,79 @@ suite("the unreal-tools part", () => {
       expect(next[`mac${index}`].calls).toEqual(everyCall.slice(-1))
   })
 
+  // The Mac has no devtools Python, and pip finds no package of the pinned version. Xcode comes after both.
+  it("stops when it cannot make the Python environment or fill it, and the next deploy finishes it", () => {
+    const missing: [string, string][] = [
+      ["Make the Python environment", "devtools"],
+      ["Install Pillow and NumPy", "packages"],
+    ]
+    const macs = Object.fromEntries(
+      missing.map(([, folderName], index) => {
+        const mac = add(`mac${index}`, ["epic"], xip)
+        const place = path.join(mac.root, folderName)
+        renameSync(place, `${place}-gone`)
+        return [`mac${index}`, mac]
+      }),
+    )
+    const stopped = deployUnrealTools(folder, macs)
+    missing.forEach(([step, folderName], index) => {
+      const { failed, message, calls } = stopped[`mac${index}`]
+      expect({ step, failed, calls }).toEqual({ step, failed: true, calls: [] })
+      expect(message).toContain(`Stopped at: ${step}`)
+      const place = path.join(macs[`mac${index}`].root, folderName)
+      renameSync(`${place}-gone`, place)
+    })
+    const next = deployUnrealTools(folder, macs)
+    missing.forEach(([step], index) => {
+      expect({ step, ...next[`mac${index}`] }).toMatchObject({
+        step,
+        failed: false,
+      })
+      expect(stateOf(macs[`mac${index}`])).toEqual(ready)
+    })
+  })
+
+  // "without changing the Python that macOS or Xcode owns": the deploy makes a Python of its own and removes only that.
+  // What a link leads to is not the deploy's. Only the environment is missing here, so no other tool changes.
+  it("removes no folder that a link in the environment's place leads to, and changes no other tool", () => {
+    const linked: [string, string, boolean][] = [
+      ["python", python, false],
+      ["python-bare", python, false],
+      ["python-bare", path.dirname(python), true],
+      ["python-bare", "home/.local/share", true],
+      ["python-bare", "home/.local", true],
+    ]
+    const macs = linked.map(([state, link, refused], index) => {
+      const mac = add(`mac${index}`, [...finished, "metal", "epic", state], xip)
+      const [place, elsewhere] = [link, "elsewhere"].map((name) =>
+        path.join(mac.root, name),
+      )
+      renameSync(place, elsewhere)
+      symlinkSync(elsewhere, place)
+      const kept = path.join(realpathSync(path.join(mac.root, python)), "kept")
+      writeFileSync(kept, "")
+      return { mac, place, kept, refused }
+    })
+    const results = deployUnrealTools(
+      folder,
+      Object.fromEntries(macs.map(({ mac }, index) => [`mac${index}`, mac])),
+    )
+    macs.forEach(({ mac, place, kept, refused }, index) => {
+      const { failed, changed, calls, message } = results[`mac${index}`]
+      expect({ index, failed, changed, calls }).toEqual({
+        index,
+        failed: refused,
+        changed: refused ? 0 : 2,
+        calls: [],
+      })
+      expect({ index, kept: existsSync(kept) }).toEqual({ index, kept: true })
+      expect(lstatSync(place).isSymbolicLink()).toBe(refused)
+      if (refused)
+        expect(message).toContain("Stopped at: Make the Python environment")
+      else expect(stateOf(mac)).toEqual(ready)
+    })
+  })
+
   // "check that Apple signed it before expanding it": nothing of an archive that is not the planned Xcode, signed by
   // Apple, reaches the Mac, and the Xcode that is there keeps working.
   it("opens no archive that Apple did not sign, and replaces no Xcode with a version that is not the planned one", () => {
@@ -295,11 +409,12 @@ suite("the unreal-tools part", () => {
     const older = ["xcode=26.1.1", "license", "first-launch", "selected"]
     const macs: Record<string, Mac> = {}
     refused.forEach(([given], index) => {
-      macs[`bare${index}`] = add(`bare${index}`, ["epic"], given)
-      macs[`older${index}`] = add(`older${index}`, [...older, "epic"], given)
+      const others = ["epic", "python"]
+      macs[`bare${index}`] = add(`bare${index}`, others, given)
+      macs[`older${index}`] = add(`older${index}`, [...older, ...others], given)
       macs[`done${index}`] = add(
         `done${index}`,
-        [...finished, "metal", "epic"],
+        [...finished, "metal", ...others],
         given,
       )
     })
@@ -334,8 +449,8 @@ suite("the unreal-tools part", () => {
   it("keeps the archive and the old Xcode, still selected, when the new one cannot take its place", () => {
     const older = ["xcode=26.1.1", "license", "first-launch", "selected"]
     const macs = {
-      older: add("older", [...older, "metal", "epic"]),
-      aside: add("aside", ["replaced=26.1.1", "epic"]),
+      older: add("older", [...older, "metal", "epic", "python"]),
+      aside: add("aside", ["replaced=26.1.1", "epic", "python"]),
     }
     const before = stateOf(macs.older)
     const caches = "home/Library/Caches"
@@ -370,35 +485,45 @@ suite("the unreal-tools part", () => {
     }
   })
 
-  // Everything in an app goes with it, so a deploy that would remove the app which holds its archive stops before it
-  // changes anything, wherever the path it is given seems to lead. It keeps an app that is as it should be, and then
-  // the archive can lie in there.
-  it("removes no app that holds the archive, also when a link leads there", () => {
-    const done = [...finished, "metal"]
+  // Everything in an app goes with it, and so does everything in a Python environment that is made new, so a deploy
+  // that would remove the folder which holds its archive, or a link on the way to it, stops before it changes anything,
+  // wherever the path it is given seems to lead. It keeps one that is as it should be, and then both can lie in there.
+  it("removes no app and no Python environment that holds the archive or a link to it, also when a link leads there", () => {
+    const done = [...finished, "metal", "python"]
     const held: [string, string[], boolean][] = [
-      ["Xcode.app", ["xcode=26.1.1", "epic"], true],
-      [".Xcode.app.replaced", ["replaced=26.1.1", "epic"], true],
+      ["Xcode.app", ["xcode=26.1.1", "epic", "python"], true],
+      [".Xcode.app.replaced", ["replaced=26.1.1", "epic", "python"], true],
       [".Xcode.app.replaced", [...done, "replaced=26.1.1", "epic"], true],
       ["Epic Games Launcher.app", [...done, "epic-empty"], true],
       ["Xcode.app", [...done, "epic"], false],
+      [`../${python}`, [...finished, "metal", "epic", "python-bare"], true],
+      [`../${python}`, [...done, "epic"], false],
     ]
     const macs = held.flatMap(([app, state, refused], index) =>
-      ["folder", "file"].map((link) => {
+      ["folder", "file", "outward"].map((link) => {
         const name = `${link}${index}`
         const mac = add(name, state)
-        const archive = path.join(mac.root, "Applications", app, "Xcode.xip")
+        const inside = path.join(mac.root, "Applications", app, "Xcode.xip")
+        const archive =
+          link === "outward" ? path.join(mac.root, "Xcode.xip") : inside
         layOutArchive(archive, "apple", "Xcode.app", "27.3")
-        mac.xip = path.join(mac.root, link === "file" ? "a.xip" : "a/Xcode.xip")
-        if (link === "file") symlinkSync(archive, mac.xip)
-        else symlinkSync(path.dirname(archive), path.dirname(mac.xip))
-        return { name, mac, archive, app, refused, before: stateOf(mac) }
+        if (link === "outward") symlinkSync(archive, inside)
+        const given = path.join(
+          mac.root,
+          link === "folder" ? "a/Xcode.xip" : "a.xip",
+        )
+        if (link === "folder")
+          symlinkSync(path.dirname(inside), path.dirname(given))
+        else symlinkSync(inside, given)
+        mac.xip = given
+        return { name, mac, given, app, refused, before: stateOf(mac) }
       }),
     )
     const results = deployUnrealTools(
       folder,
       Object.fromEntries(macs.map(({ name, mac }) => [name, mac])),
     )
-    for (const { name, mac, archive, app, refused, before } of macs) {
+    for (const { name, mac, given, app, refused, before } of macs) {
       expect({ name, app, ...results[name] }).toMatchObject({
         name,
         app,
@@ -408,10 +533,10 @@ suite("the unreal-tools part", () => {
       })
       if (refused)
         expect(results[name].message).toContain(
-          "Stopped at: Require the Xcode archive outside the apps",
+          "Stopped at: Require the Xcode archive outside the folders",
         )
       expect({ name, ...stateOf(mac) }).toEqual({ name, ...before })
-      expect({ name, kept: existsSync(archive) }).toEqual({ name, kept: true })
+      expect({ name, kept: existsSync(given) }).toEqual({ name, kept: true })
     }
   })
 
@@ -425,7 +550,7 @@ suite("the unreal-tools part", () => {
     "replaces no Xcode on a Mac %s, which the full deploy installs",
     (_, tool) => {
       const older = ["xcode=26.1.1", "license", "first-launch", "selected"]
-      const mac = add("mac", [...older, "epic", tool], xip)
+      const mac = add("mac", [...older, "epic", "python", tool], xip)
       const before = stateOf(mac)
       const refused = deployUnrealTools(folder, { mac }).mac
       expect(refused).toMatchObject({ failed: true, calls: [] })
@@ -445,7 +570,7 @@ suite("the unreal-tools part", () => {
   // there. The launcher takes a note of these characters only (scripts/bin/home-ops-jobs.md).
   it("leaves the step that stopped, the Xcode before and after, and what changed as notes for the job's receipt", () => {
     const older = ["xcode=26.1.1", "license", "first-launch", "selected"]
-    const mac = add("mac", [...older, "epic"], xip)
+    const mac = add("mac", [...older, "epic", "python"], xip)
     const deploy = () => {
       const notes = path.join(folder, "notes")
       rmSync(notes, { force: true })
@@ -463,16 +588,15 @@ suite("the unreal-tools part", () => {
       `After - ${old}`,
       "Changed - nothing",
     ])
-    // Without the launcher every step has work, which makes the longest note.
-    rmSync(path.join(mac.root, "Applications/Epic Games Launcher.app"), {
-      recursive: true,
-    })
+    // Without the launcher and the Python environment every step has work, which makes the longest note.
+    for (const gone of ["Applications/Epic Games Launcher.app", python])
+      rmSync(path.join(mac.root, gone), { recursive: true })
     layOutArchive(xip, "apple", "Xcode.app", "27.3")
     const all = deploy()
     expect(all).toEqual([
       `Before - ${old}`,
       `After - ${reading("27-3")}`,
-      "Changed - Epic Games Launcher, Xcode, license, first launch, selection, old Xcode removed, Metal",
+      "Changed - Epic launcher, Python, Xcode, license, first launch, selection, old Xcode removed, Metal",
     ])
     const taken = /^NOTE = re\.compile\(r'(.+)'\)$/m.exec(
       readFileSync(launcher, "utf8"),
@@ -493,7 +617,7 @@ suite("the unreal-tools part", () => {
     // Someone selected an Xcode by hand and did not accept its license, so python3 starts no task on this Mac.
     rmSync(path.join(mac.root, "state/license"))
     expect(deploy()).toEqual([
-      "Stopped at - Require the Xcode archive outside the apps this deploy removes",
+      "Stopped at - Require the Xcode archive outside the folders this deploy removes",
       "Before - unknown",
       "After - unknown",
       "Changed - nothing",

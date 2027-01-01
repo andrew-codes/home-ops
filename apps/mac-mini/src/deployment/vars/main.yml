@@ -211,6 +211,14 @@ xcode_reading: >-
   version="$(plutil -extract CFBundleShortVersionString raw -o - {{ xcode_app }}/Contents/Info.plist)" &&
   app="$version (folder $(ls -di {{ xcode_app }} | awk '{print $1}'))" || app=none;
   echo "Xcode $app, selected $(xcode-select -p | grep -oE 'CommandLineTools|[^/]+\.app')"
+# A Python environment for the scripts of an Unreal project, on top of devtools' python3. That one is in the Nix store,
+# where nothing can be added to it. A script finds the packages only when this python3 runs it.
+unreal_python_folder: "{{ admin_home }}/.local/share/mac-mini/python"
+unreal_python: "{{ unreal_python_folder }}/bin/python3"
+# The one place that names their versions. A deploy replaces an environment that holds others.
+pillow_version: 13.0.0
+numpy_version: 2.5.5
+python_package_index: https://pypi.org/simple
 # Apple's servers have left this download hanging. The job that runs this part has 30 minutes in all.
 metal_download_minutes: 10
 # Adds `notes` to the job's receipt, in the characters it takes: no dot, colon, slash or apostrophe.
@@ -228,6 +236,23 @@ unreal_tools:
       test -f "$program" && test -x "$program" &&
       codesign --verify --ignore-resources -R {{ epic_signature | quote }} "$app" && exit 0;
       done; exit 1
+  # PIL.Image loads Pillow's compiled part: an import of PIL alone also succeeds when that part does not load. Another
+  # Python in this place, and packages that a link or a .pth file brings in from another folder, do not count, because
+  # nothing here keeps their version.
+  python:
+    name: the Python for an Unreal project's scripts imports Pillow {{ pillow_version }} and NumPy {{ numpy_version }}
+    check: >-
+      test ! -L {{ unreal_python_folder | quote }} &&
+      {{ unreal_python | quote }} -I -B -c 'import os, sys, numpy, PIL.Image;
+      own = os.path.realpath(sys.argv[1]);
+      sys.exit([PIL.__version__, numpy.__version__] != sys.argv[2:] or os.path.realpath(sys.prefix) != own
+      or not all(os.path.realpath(package.__file__).startswith(own + os.sep) for package in (PIL, numpy)))'
+      {{ unreal_python_folder | quote }} {{ pillow_version }} {{ numpy_version }}
+  # A deploy removes one, so without this a Mac can pass every other check and still lose an Xcode to the next deploy.
+  # That goes for a link that leads nowhere too, which -e alone calls absent.
+  xcode_left:
+    name: no Xcode that a deploy replaced is left
+    check: test ! -e {{ xcode_replaced | quote }} && test ! -L {{ xcode_replaced | quote }}
   # xcrun clang refuses to run until the license is accepted.
   xcode:
     name: Xcode {{ xcode_version }} is installed and selected, with its license accepted and its first launch done

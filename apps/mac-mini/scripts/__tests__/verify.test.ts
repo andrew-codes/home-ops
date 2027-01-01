@@ -209,6 +209,8 @@ const expectedItems = [
   "Docker Desktop opens when the admin signs in",
   "Docker Desktop's engine answers",
   "the Epic Games Launcher is installed",
+  "the Python for an Unreal project's scripts imports Pillow 13.0.0 and NumPy 2.5.5",
+  "no Xcode that a deploy replaced is left",
   "Xcode 27.3 is installed and selected, with its license accepted and its first launch done",
   "Xcode's Metal compiler builds a shader",
 ]
@@ -219,6 +221,7 @@ const everyUnrealTool = [
   "selected",
   "metal",
   "epic",
+  "python",
 ]
 
 // Intent: the captain's "Done when verify prints PASS for every item".
@@ -501,11 +504,15 @@ suite("verify.yml", () => {
 
   // Intent (HOO-1600): verify names each thing Unreal Engine needs that the Mac lacks, "a verify row that compiles a
   // tiny Metal file" among them. The compiler runs only from an Xcode that is selected.
-  const launcherRow = expectedItems.at(-3)
+  const launcherRow = expectedItems.at(-5)
+  // HOO-1611: "mac-mini:verify gets a row that imports both".
+  const pythonRow = expectedItems.at(-4)
+  const replacedRow = expectedItems.at(-3)
   const xcodeRow = expectedItems.at(-2)
   const metalRow = expectedItems.at(-1)
   it.each([
     ["the launcher", ["epic"], [launcherRow]],
+    ["Pillow and NumPy", ["python"], [pythonRow]],
     ["the Metal toolchain", ["metal"], [metalRow]],
     ["Xcode's first launch", ["first-launch"], [xcodeRow]],
     ["Xcode's selection", ["selected"], [xcodeRow, metalRow]],
@@ -519,6 +526,18 @@ suite("verify.yml", () => {
     expect(status).not.toBe(0)
     expect(failing(lines)).toEqual(rows)
   })
+
+  // HOO-1611: "A second run changes nothing". The next deploy removes this Xcode, so verify does not pass before that.
+  it.each(["replaced=26.1.1", "replaced-gone"])(
+    "fails the row for an Xcode that a deploy moved aside and did not remove (%s)",
+    (left) => {
+      const { lines } = verify(readings, undefined, undefined, [
+        ...everyUnrealTool,
+        left,
+      ])
+      expect(failing(lines)).toEqual([replacedRow])
+    },
+  )
 
   // Homebrew can list the launcher while its app folder is empty.
   it("fails the launcher's row when its app has no program", () => {
