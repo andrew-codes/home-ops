@@ -294,6 +294,11 @@ class Stack:
             body = answer.read().decode()
         return body if path == "/health" else json.loads(body)
 
+    def flush(self):
+        """Makes everything written so far searchable, and drops the store's cached answers of no series."""
+        with urllib.request.urlopen(self.query_url + "/internal/force_flush", timeout=30) as answer:
+            answer.read()
+
     def post(self, signal, body):
         """What Infinitary does: one OTLP/HTTP JSON body to the loopback address, from inside the same host."""
         url = f"http://127.0.0.1:{VARS['otelcol_receiver_port']}/v1/{signal}"
@@ -1075,12 +1080,36 @@ def write_snapshots(stack, families, series, times, origin, extra=(), unmarked=(
 
 
 def wait_for_samples(stack, counts):
+    # The store keeps an index for each month and caches "no series" in each for about 10 seconds. A read before the samples
+    # are searchable leaves that answer in one month's index after the other month's has let the count below pass.
+    stack.flush()
     # Older partitions become searchable after newer ones, and a long query read before then caches a short answer.
     stack.wait_for(
         lambda: all(stack.query(f"sum(count_over_time({name}[800d]))") == {(): float(count)} for name, count in counts.items()),
         "every sample to be readable",
         seconds=120,
     )
+
+
+@unittest.skipUnless(docker_usable(), "docker is needed")
+class WaitForSamplesTests(unittest.TestCase):
+    """HOO-1642: the store keeps an index for each month, and each caches "no series" until its own 10 second timer."""
+
+    def test_every_month_answers_for_its_own_days_once_the_wait_is_over(self):
+        stack = Stack(collector=False, cluster_store=True)
+        self.addCleanup(stack.close)
+        older, newer = (int(time.time()) - days * DAY for days in (100, 65))
+        # A month's first write creates its index and starts its timer. Apart like this, one clears while the other has not.
+        stack.import_samples([({}, 1, older)], "opens_the_older_month")
+        time.sleep(5)
+        stack.import_samples([({}, 1, newer)], "opens_the_newer_month")
+        stack.import_samples([({}, 1, older), ({}, 1, newer)], MARKER)
+        # Too soon to find the samples, so both months cache that there are none.
+        for at in (older, newer):
+            stack.query(MARKER, at=at)
+        wait_for_samples(stack, {MARKER: 2})
+        for at in (older, newer):
+            self.assertEqual(stack.query(MARKER, at=at), {(): 1.0})
 
 
 @unittest.skipUnless(docker_usable(), "docker is needed")
