@@ -63,6 +63,12 @@ spec:
                     secretKeyRef:
                       name: docs-watch
                       key: owner-account-id
+                # Ends with the minute the run was scheduled for. The job counts its deadline from that minute, which
+                # is never later than the real one. With no minute there, or one still to come, it never waits.
+                - name: JOB_NAME
+                  valueFrom:
+                    fieldRef:
+                      fieldPath: metadata.labels['batch.kubernetes.io/job-name']
                 - name: STATE_FILE
                   value: /state/state.json
               securityContext:
