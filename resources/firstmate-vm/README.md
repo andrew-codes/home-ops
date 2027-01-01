@@ -113,7 +113,7 @@ defines the VM, Ansible sets up the guest.
 takes about 6.3 GiB and the two containers about 5 GiB. The 85% memory target was set on Dec 30. The limit
 acts at 85%: from Dec 30 to the morning of Jan 1, used memory was above 85% for 137 minutes in total and peaked at
 89.9%. In about nine of ten readings above 85%, the combined balloon allocation of firstmate and windows-dev went
-down, and in none did it go up. At the peak, 12.5 GiB
+down, and in none did it go up by more than 0.02 GiB. At the peak, 12.5 GiB
 remained available, and swap did not grow.
 
 | Claim                           | GiB         |
@@ -126,8 +126,8 @@ remained available, and swap did not grow.
 | **Total**                       | **115.3**   |
 | **Below 123.5 by**              | **about 8** |
 
-The configured maximums now fit on `pve-next`. windows-dev's 32 GiB floor means it keeps all its
-memory, so above 85% the memory taken back came from firstmate. The measurements
+The configured maximums now fit on `pve-next`. since the 32 GiB floor was applied on Dec 31, windows-dev has
+kept all its memory, so the memory taken back above 85% came from firstmate. The measurements
 are in windows-dev's [Room on `pve-next`](../windows-dev/README.md#room-on-pve-next).
 Without k8s-main on `pve-next`, the host's own use and the other claims add up to 91.3 GiB.
 

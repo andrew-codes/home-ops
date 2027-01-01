@@ -112,7 +112,7 @@ while windows-dev ran with 32 GiB and 16 cores. In that period the host used 98.
 The limit acts at 85%. From the afternoon of Dec 30 to the morning of Jan 1, used memory was above 85% in 823
 ten-second readings (137 minutes in total) and peaked at 89.9%. Between two readings, the combined balloon allocation
 of firstmate and windows-dev fell by more than 0.02 GiB in 734 of the 822 readings that have a following reading,
-stayed within 0.02 GiB in 88, and rose in none. The last reading has no following reading to compare. At the peak,
+stayed within 0.02 GiB in 88, and rose by more than 0.02 GiB in none. The last reading has no following reading to compare. At the peak,
 12.5 GiB remained available.
 
 In the day after the 32 GiB floor was applied (Dec 31 to Jan 1), windows-dev kept all 32 GiB in every reading. The
