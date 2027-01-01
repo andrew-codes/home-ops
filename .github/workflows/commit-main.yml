@@ -6,17 +6,90 @@ on:
       - main
 
 jobs:
+  decide:
+    name: Check for tested files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+      actions: read
+    outputs:
+      skip: ${{ steps.decide.outputs.skip }}
+      run_id: ${{ steps.decide.outputs.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
+        with:
+          fetch-depth: 2
+          ref: ${{ github.sha }}
+      - name: Check the merge, checks and coverage
+        id: decide
+        run: python3 scripts/bin/publish-tested.py
+        env:
+          GH_TOKEN: ${{ github.token }}
   test:
+    needs: decide
+    if: needs.decide.outputs.skip != 'true'
     uses: ./.github/workflows/tests.yml
     secrets: inherit
     with:
       # Not main: another merge can land before the tests start.
       ref: ${{ github.sha }}
 
+  gate:
+    name: Check tests before publishing
+    if: always() && !cancelled()
+    needs: [decide, test]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require tested files
+        env:
+          DECISION: ${{ needs.decide.result }}
+          SKIP: ${{ needs.decide.outputs.skip }}
+          TEST: ${{ needs.test.result }}
+        run: |
+          [ "$DECISION" = success ] && { [ "$TEST" = success ] || { [ "$TEST" = skipped ] && [ "$SKIP" = true ]; }; }
+
+  coverage:
+    name: Upload tested coverage
+    needs: decide
+    if: needs.decide.outputs.skip == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: coverage-part-*
+          path: tested-coverage
+          run-id: ${{ needs.decide.outputs.run_id }}
+          github-token: ${{ github.token }}
+      - name: Upload the tested reports for this merge
+        uses: codecov/codecov-action@v5
+        continue-on-error: true
+        with:
+          directory: tested-coverage
+          override_commit: ${{ github.sha }}
+          fail_ci_if_error: true
+          token: ${{ secrets.CODE_COV_TOKEN }}
+
   flux_artifact:
     name: Publish Flux artifact
+    if: ${{ !cancelled() && needs.gate.result == 'success' }}
     needs:
-      - test
+      - gate
     # A called workflow gets no more than its caller grants.
     permissions:
       contents: read
@@ -25,12 +98,13 @@ jobs:
 
   publish:
     name: Package and publish affected apps
+    if: ${{ !cancelled() && needs.gate.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     needs:
-      - test
+      - gate
     # One publish job at a time across the workflows in this group, so each one
     # sees what the others published. Without queue: max, a job that starts
     # waiting cancels the one already waiting.

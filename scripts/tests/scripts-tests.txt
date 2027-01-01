@@ -5,6 +5,7 @@
 ./tests/remodel-gallery-layout.test.sh
 ./tests/unpublished-apps.test.sh
 ./tests/flux-artifact.test.sh
+python3 tests/test_publish_tested.py
 ./tests/publish-flux-manifests.test.sh
 ./tests/with-stream-token.test.sh
 ./tests/rotate-control4-owner-password.test.sh
