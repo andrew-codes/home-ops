@@ -80,10 +80,10 @@
         "mode": "apply"
       }
     },
-    "counted-backup-trial": {
+    "counted-backup-trial-remove": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
-        "module": "scripts/counted-backup-trial.ts",
+        "module": "scripts/counted-backup-trial-remove.ts",
         "cwd": "{projectRoot}"
       }
     },
