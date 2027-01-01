@@ -187,21 +187,27 @@ const run = async (
     return value
   }
   /** The trial's items not yet archived, found by ID whatever their title. */
-  const trialItems = (): string[] =>
-    read("Listing the vault", ["item", "list", "--vault", vault]).flatMap(
-      (found: any) => {
-        const expected = items.find(([id]) => id === found.id)
-        const titled = items.some(([, title]) => title === found.title)
-        if (!expected) {
-          if (titled) throw differs(`another item is named "${found.title}"`)
-          return []
-        }
-        if (found.title !== expected[1] || found.version !== 1) {
-          throw differs(`the 1Password item "${expected[1]}" was changed`)
-        }
-        return [found.id]
-      },
-    )
+  const trialItems = (): string[] => {
+    const listed = read("Listing the vault", ["item", "list", "--vault", vault])
+    // What this list shows is noted before anything in it can stop the run.
+    for (const [id, title] of items) {
+      if (listed.some((found: any) => found.id === id)) {
+        state.set(itemTarget(title), "still there")
+      }
+    }
+    return listed.flatMap((found: any) => {
+      const expected = items.find(([id]) => id === found.id)
+      const titled = items.some(([, title]) => title === found.title)
+      if (!expected) {
+        if (titled) throw differs(`another item is named "${found.title}"`)
+        return []
+      }
+      if (found.title !== expected[1] || found.version !== 1) {
+        throw differs(`the 1Password item "${expected[1]}" was changed`)
+      }
+      return [found.id]
+    })
+  }
 
   const removeAccess = async (): Promise<void> => {
     const savedId = items[1][0]
@@ -263,6 +269,9 @@ const run = async (
         )
         next = page.nextApplicationKeyId ?? undefined
       } while (next)
+      if (found.some((k) => k.applicationKeyId === keyId)) {
+        state.set(keyTarget, "still there")
+      }
       const trials = (k: any): boolean =>
         k.applicationKeyId === keyId &&
         k.keyName === keyName &&
@@ -356,7 +365,6 @@ const run = async (
       state.set(keyTarget, "could not be verified")
       await call(withPorts, admin, "b2_delete_key", { applicationKeyId })
       if ((await keys()).length > 0) {
-        state.set(keyTarget, "still there")
         throw differs(`Backblaze still lists the key ${keyName}`)
       }
       removed(keyTarget)
@@ -375,7 +383,6 @@ const run = async (
         "--archive",
       ])
       if (trialItems().includes(id)) {
-        state.set(itemTarget(title), "still there")
         throw differs("an item that was archived is still listed")
       }
       removed(itemTarget(title))
@@ -390,6 +397,10 @@ const run = async (
     logger.info(
       "Unchanged: the three-day lifecycle rule, every cloud sync task and every other backup task and credential.",
     )
+    // An item archived early can be listed again by a later read.
+    if ([...state.values()].includes("still there")) {
+      throw differs("something of the trial is listed again")
+    }
   }
 
   try {

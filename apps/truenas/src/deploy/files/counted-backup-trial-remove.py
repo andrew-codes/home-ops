@@ -19,25 +19,40 @@ STEPS.update({"cloud_backup.delete": 15, "cloudsync.credentials.delete": 16})
 class Differs(Exception):
     """Its message is a word the command on the computer knows."""
 
-    def __init__(self, word, listed=()):
-        super().__init__(word)
-        # The trial's things that TrueNAS was seen to list.
-        self.listed = listed
+
+CREDENTIAL_LABEL = f'the credential "{CREDENTIAL}"'
 
 
-def delete(method, listing, found, label, removed, still):
+def label(name):
+    return f'the task "{name}"'
+
+
+def read(settings, method, there):
+    """A query that first notes, by ID alone, which of the trial's things it lists."""
+    found = query(method)
+    listed = {
+        "cloud_backup.query": {label(name): i for name, i in zip(TASKS, settings["tasks"])},
+        "cloudsync.credentials.query": {CREDENTIAL_LABEL: settings["credential"]},
+    }[method]
+    there.update({what: any(kept["id"] == i for kept in found) for what, i in listed.items()})
+    return found
+
+
+def delete(settings, method, listing, found, what, removed, there):
+    # Nothing is known of it until the next read: a lost answer may have deleted it.
+    there.pop(what, None)
     output(method, ["midclt", "call", method, json.dumps(found["id"])])
     # A delete can answer without having deleted.
-    if any(kept["id"] == found["id"] for kept in query(listing)):
-        still.append(label)
+    read(settings, listing, there)
+    if there[what]:
         raise Differs("still-listed")
-    removed.append(label)
+    removed.append(what)
 
 
-def observe(settings):
+def observe(settings, there):
     """The trial's tasks and credential, and a digest of everything else."""
-    credentials = query("cloudsync.credentials.query")
-    backups = query("cloud_backup.query")
+    credentials = read(settings, "cloudsync.credentials.query", there)
+    backups = read(settings, "cloud_backup.query", there)
     syncs = query("cloudsync.query")
     key_id, credential = settings["keyId"], settings["credential"]
     listed = dict(zip(TASKS, settings["tasks"]))
@@ -91,47 +106,46 @@ def observe(settings):
     return tasks, ours, others
 
 
-def label(task):
-    return f'the task "{task["description"]}"'
-
-
 def names(tasks, credentials):
-    return [label(t) for t in tasks] + [f'the credential "{CREDENTIAL}"' for _ in credentials]
+    return [label(t["description"]) for t in tasks] + [CREDENTIAL_LABEL for _ in credentials]
 
 
-def remove(settings, removed, still):
+def remove(settings, removed, there):
     for name in TASKS:
-        for found in observe(settings)[0]:
+        for found in observe(settings, there)[0]:
             if found["description"] == name:
-                delete("cloud_backup.delete", "cloud_backup.query", found, label(found), removed, still)
-    tasks, credentials, _ = observe(settings)
+                methods = "cloud_backup.delete", "cloud_backup.query"
+                delete(settings, *methods, found, label(name), removed, there)
+    tasks, credentials, _ = observe(settings, there)
     if tasks:
-        raise Differs("left", names(tasks, []))
+        raise Differs("left")
     for found in credentials:
-        method, listing = "cloudsync.credentials.delete", "cloudsync.credentials.query"
-        delete(method, listing, found, f'the credential "{CREDENTIAL}"', removed, still)
+        methods = "cloudsync.credentials.delete", "cloudsync.credentials.query"
+        delete(settings, *methods, found, CREDENTIAL_LABEL, removed, there)
 
 
 def main():
     settings = json.load(sys.stdin)
-    removed, still = [], []
+    removed, there = [], {}
     try:
-        tasks, credentials, others = observe(settings)
+        tasks, credentials, others = observe(settings, there)
         if settings["remove"]:
-            remove(settings, removed, still)
-            tasks, credentials, others = observe(settings)
+            remove(settings, removed, there)
+            tasks, credentials, others = observe(settings, there)
             if tasks or credentials:
-                raise Differs("left", names(tasks, credentials))
+                raise Differs("left")
         print(json.dumps({"removed": removed, "present": names(tasks, credentials), "others": others}))
         return 0
     except Differs as error:
         stopped = str(error)
-        still += [name for name in error.listed if name not in still]
     except Failed as error:
         stopped = next(step for step, status in STEPS.items() if status == error.status)
     except Exception:
         # Its message could quote what it read.
         stopped = "unexpected"
+    # The latest read of each thing decides what is said of it.
+    removed = [what for what in removed if not there.get(what)]
+    still = [what for what, listed in there.items() if listed]
     print(json.dumps({"removed": removed, "still": still, "stopped": stopped}))
     return 1
 

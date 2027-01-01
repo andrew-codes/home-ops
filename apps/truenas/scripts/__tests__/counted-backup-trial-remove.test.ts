@@ -430,15 +430,66 @@ describe("removing the counted backup trial's leftovers", () => {
     },
   )
 
-  it("does not call a task removed when TrueNAS lists it again", async () => {
+  it.each([
+    ["as it was", "still holds", {}],
+    ["changed", "not as the trial made it", { enabled: true }],
+    ["renamed", "not as listed", { description: "renamed" }],
+  ])(
+    "does not call a task removed when TrueNAS lists it again %s",
+    async (_how, why, change) => {
+      const { w, ports } = world()
+      w.nas.change(
+        (s) =>
+          (s.comesBack = { ...s["cloud_backup.query"][0], ...(change as any) }),
+      )
+
+      const error = await remove(ports).catch((e: Error) => e.message)
+
+      if (why !== "not as listed") expect(error).toContain(why)
+      expect(linesOn(targets.gaming)).toEqual([
+        `${targets.gaming}: still there.`,
+      ])
+      expect(receipt()[targets.night]).toBe("removed by this run")
+      expect(w.gone).toEqual([])
+    },
+  )
+
+  it.each(["as it was", "renamed"])(
+    "does not call an item removed when 1Password lists it again %s",
+    async (how) => {
+      const { w, ports } = world()
+      const request = w.items[1]
+      const real = ports.run
+      ports.run = (command, args, options) => {
+        const done = real(command, args, options)
+        if (args[1] === "delete" && args[2] === savedItem) {
+          w.items.push(
+            how === "renamed" ? { ...request, title: "renamed" } : request,
+          )
+        }
+        return done
+      }
+
+      await expect(remove(ports)).rejects.toThrow("Stopped")
+
+      expect(receipt()[targets.request]).toBe("still there")
+      expect(info).not.toHaveBeenCalledWith(expect.stringMatching(/^REMOVED/))
+    },
+  )
+
+  it("says a key is still there when it is listed changed after its deletion", async () => {
     const { w, ports } = world()
-    w.nas.change((s) => (s.comesBack = s["cloud_backup.query"][0]))
+    const key = { ...w.keys[0], namePrefix: null }
+    const real = ports.fetch
+    ports.fetch = async (input: any, init: any) => {
+      const done = await real(input, init)
+      if (String(input).endsWith("b2_delete_key")) w.keys = [key]
+      return done
+    }
 
-    await expect(remove(ports)).rejects.toThrow("still holds")
+    await expect(remove(ports)).rejects.toThrow("is not the trial's")
 
-    expect(linesOn(targets.gaming)).toEqual([`${targets.gaming}: still there.`])
-    expect(receipt()[targets.night]).toBe("removed by this run")
-    expect(w.gone).toEqual([])
+    expect(receipt()[targets.key]).toBe("still there")
   })
 
   const others = "0".repeat(64)
