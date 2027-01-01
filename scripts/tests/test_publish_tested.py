@@ -28,12 +28,12 @@ class Decision(unittest.TestCase):
         cases = 0
         with tempfile.TemporaryDirectory() as directory:
             folder = pathlib.Path(directory)
-            for merge, same_tree, tests, package, read, tests_app, package_app, report_1, report_2, report_3 in itertools.product(
+            for merge, same_tree, tests, package, read, tests_app, package_app, *reports in itertools.product(
                 (False, True), (False, True), states, states, ("success", "failed", "empty"),
-                (False, True), (False, True), (False, True), (False, True), (False, True)
+                (False, True), (False, True), (False, True), (False, True), (False, True), (False, True)
             ):
                 with self.subTest(merge=merge, same_tree=same_tree, tests=tests, package=package, read=read,
-                                  tests_app=tests_app, package_app=package_app, report_1=report_1, report_2=report_2, report_3=report_3):
+                                  tests_app=tests_app, package_app=package_app, reports=reports):
                     coverage = folder / "coverage"
                     checks = []
                     for name, state, app in (("Verify PR - Tests", tests, tests_app),
@@ -53,7 +53,7 @@ class Decision(unittest.TestCase):
                                 raise subprocess.CalledProcessError(1, args)
                             output = json.dumps([{"check_runs": checks}]) if read == "success" else ""
                         elif args[:3] == ["gh", "run", "download"]:
-                            for part, present in ((1, report_1), (2, report_2), (3, report_3)):
+                            for part, present in enumerate(reports, 1):
                                 if present:
                                     part_dir = coverage / f"coverage-part-{part}"
                                     part_dir.mkdir(parents=True, exist_ok=True)
@@ -67,10 +67,10 @@ class Decision(unittest.TestCase):
                     with mock.patch.object(publish_tested.subprocess, "run", side_effect=command):
                         actual = publish_tested.decide("head", "owner/repo", coverage)
                     expected = (merge and same_tree and tests == "success" and package == "success" and
-                                read == "success" and tests_app and package_app and report_1 and report_2 and report_3)
+                                read == "success" and tests_app and package_app and all(reports))
                     self.assertEqual(actual, "42" if expected else None)
                     cases += 1
-            self.assertEqual(cases, 24576)
+            self.assertEqual(cases, 49152)
             print(f"decision: all {cases} input combinations checked")
 
     def test_bad_or_empty_answers_do_not_skip(self):
@@ -115,7 +115,7 @@ elif sys.argv[1:3] == ["run", "download"]:
     if os.environ.get("REPORT_STATE") == "download-failed":
         sys.exit(1)
     root = pathlib.Path(sys.argv[sys.argv.index("--dir") + 1])
-    for part in (1, 2, 3):
+    for part in (1, 2, 3, 4):
         dest = root / f"coverage-part-{part}"
         dest.mkdir(parents=True)
         if part != int(os.environ.get("BAD_PART", "2")) or os.environ.get("REPORT_STATE") != "missing-tree":
@@ -179,8 +179,9 @@ else:
                 with self.subTest(report_state=state):
                     self.assertEqual(run(matching, report_state=state), "skip=false")
             for state in ("missing-tree", "missing-report"):
-                with self.subTest(report_state=state, part=3), mock.patch.dict(env, {"BAD_PART": "3"}):
-                    self.assertEqual(run(matching, report_state=state), "skip=false")
+                for part in ("3", "4"):
+                    with self.subTest(report_state=state, part=part), mock.patch.dict(env, {"BAD_PART": part}):
+                        self.assertEqual(run(matching, report_state=state), "skip=false")
 
 
 if __name__ == "__main__":

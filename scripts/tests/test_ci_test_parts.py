@@ -6,6 +6,7 @@ import itertools
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -249,6 +250,21 @@ class ProjectAssignments(unittest.TestCase):
         windows_deps = {item["id"] for item in dependencies["windows-dev:test"]}
         self.assertTrue(any(tasks["tasks"][name]["target"]["target"] == "prepare" for name in pve_deps & windows_deps))
 
+    def test_the_pihole_parts_run_every_test_and_step_once(self):
+        result = subprocess.run(["yarn", "nx", "show", "project", "pihole", "--json"], cwd=ROOT, check=True, capture_output=True, stdin=subprocess.DEVNULL, text=True, env={**os.environ, "NX_DAEMON": "false"})
+        test = json.loads(result.stdout)["targets"]["test"]
+        jest, steps = test["options"]["command"].split(" && ", 1)
+        self.assertEqual(jest, "jest")
+        first = test["configurations"]["ci-part-1"]["command"]
+        group = re.fullmatch(r"jest -t '\^\((.+)\)'", first).group(1)
+        # A name either starts with one of the group or does not, so the two patterns
+        # select every test, new ones included, in exactly one part.
+        self.assertEqual(test["configurations"]["ci-part-2"]["command"], f"jest -t '^(?!{group})' && {steps}")
+        # Each name of the group starts a describe block, so neither part is empty.
+        source = (ROOT / "apps/pihole/src/__tests__/deployment.test.ts").read_text()
+        for name in group.split("|"):
+            self.assertIn(f'describePlays("{name}', source)
+
     def test_the_scripts_ci_tasks_run_each_part_and_inherited_test_once_after_preparation(self):
         def graph(target):
             result = subprocess.run(["yarn", "nx", "run", f"scripts:{target}", "--graph=stdout"], cwd=ROOT, check=True, capture_output=True, stdin=subprocess.DEVNULL, text=True, env={**os.environ, "NX_DAEMON": "false"})
@@ -323,7 +339,8 @@ else:
         expected += [["yarn", "nx", "run", f"pve:test:ci-part-{i}"] for i in range(1, 4)]
         expected += [["yarn", "nx", "run-many", "--target=test", "--parallel", "--projects=pve,windows-dev", "--configuration=ci-part-4"],
                      ["yarn", "nx", "run", "resource-windows-ci:test"], ["yarn", "nx", "run", "mac-mini:test"],
-                     ["yarn", "nx", "run", "pihole:test"],
+                     ["yarn", "nx", "run", "pihole:test:ci-part-1"],
+                     ["yarn", "nx", "run", "pihole:test:ci-part-2"],
                      ["yarn", "nx", "run", "firstmate-vm:test/not-python"]]
         expected += [["yarn", "nx", "run", f"scripts:ci-part-{i}", "--output-style=stream"] for i in range(1, len(parts.SCRIPTS_PARTS) + 1)]
         remaining = calls.copy()
@@ -348,6 +365,7 @@ else:
                 elif "--target=code-coverage" in call:
                     coverage_counts.update(project for project in selected.split(",") if project in coverage_projects)
         expected_counts = Counter(test_projects)
+        expected_counts["pihole"] = 2
         expected_counts["pve"] = 4
         expected_counts["firstmate-vm"] = 5
         expected_counts["scripts"] = len(parts.SCRIPTS_PARTS)
