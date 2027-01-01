@@ -92,7 +92,7 @@ elif method == "core.download":
     state["downloads"].append(args[1][0])
     answer = [7, f"/_download/{len(state['downloads']) - 1}?auth_token=t"]
 elif method == "system.general.config":
-    answer = {"ui_address": ["0.0.0.0"], "ui_port": int(open(f"{root}/port").read())}
+    answer = {"ui_address": ["0.0.0.0"], "ui_httpsredirect": False, "ui_port": int(open(f"{root}/port").read())}
 else:
     sys.exit(f"unexpected midclt call: {method}")
 json.dump(state, open(state_file, "w"))
@@ -123,6 +123,11 @@ class Download(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         number = int(self.path.split("/")[2].split("?")[0])
         path = json.load(open(f"{root}/state.json"))["downloads"][number]
+        if json.load(open(f"{root}/state.json"))["downloadRedirects"]:
+            self.send_response(302)
+            self.send_header("Location", "http://192.0.2.9/elsewhere")
+            self.end_headers()
+            return
         self.send_response(200)
         self.end_headers()
         if path.startswith("/mnt/tank/backups/"):
@@ -173,6 +178,7 @@ const nas = (over: Record<string, unknown> = {}) => {
       signedInAsRoot: false,
       readsAnything: false,
       downloadBroken: false,
+      downloadRedirects: false,
       ...over,
     }),
   )
@@ -190,7 +196,13 @@ const nas = (over: Record<string, unknown> = {}) => {
         nightSource: path.join(dir, "night"),
         ...settings,
       }),
-      env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+      // A proxy that answers nothing: the download must not go through one.
+      env: {
+        ...process.env,
+        PATH: `${dir}:${process.env.PATH}`,
+        http_proxy: "http://127.0.0.1:1",
+        no_proxy: "",
+      },
     })
     return {
       status: result.status,
@@ -316,6 +328,42 @@ describe("the counted backup trial on the NAS", () => {
     expect(result.calls).not.toMatch(writes)
   })
 
+  it("does not follow the download to another host", () => {
+    const result = nas({ downloadRedirects: true })({ mode: "preflight" })
+
+    expect(result.output).toContain("answered 302")
+    expect(result.status).toBe(1)
+  })
+
+  it.each([
+    ["another file", (f: string) => fs.writeFileSync(`${f}/theirs`, "kept")],
+    [
+      "a file of the trial's name with other content",
+      (f: string) => fs.writeFileSync(`${f}/file-1.txt`, "kept"),
+    ],
+    [
+      "a link",
+      (f: string) => fs.symlinkSync(`${f}/../state.json`, `${f}/file-1.txt`),
+    ],
+  ])(
+    "leaves a fixture folder that holds %s alone",
+    (_name, fill) => {
+      const run = nas()
+      const folder = path.join(tmpDirs.at(-1)!, "night")
+      fs.mkdirSync(folder)
+      fill(folder)
+      const before = fs.readdirSync(folder)
+
+      const result = run()
+
+      expect(result.output).toContain("is not the trial's")
+      expect(result.status).toBe(1)
+      expect(fs.readdirSync(folder)).toEqual(before)
+      expect(result.calls).not.toMatch(/\.(create|sync)\b/)
+    },
+    30_000,
+  )
+
   const credential = {
     id: 9,
     name: "Backblaze B2 counted backups",
@@ -327,6 +375,54 @@ describe("the counted backup trial on the NAS", () => {
       region: "us-west-004",
     },
   }
+
+  const trialTask = {
+    id: 1,
+    description: "Counted backup trial - gaming-pc",
+    path: "/mnt/tank/backups/windows/gaming-pc",
+    attributes: { bucket: "a-bucket", folder: "counted/gaming-pc-trial" },
+    credentials: { id: 9 },
+    keep_last: 4,
+    enabled: false,
+    snapshot: true,
+    pre_script: "",
+    post_script: "",
+    args: "",
+    include: [],
+    cache_path: null,
+    absolute_paths: false,
+    exclude: ["kept"],
+  }
+
+  it.each([
+    ["has a script before it", { pre_script: "x" }, 1, "differs in pre_script"],
+    [
+      "has a script after it",
+      { post_script: "x" },
+      1,
+      "differs in post_script",
+    ],
+    ["is there twice", {}, 2, "twice"],
+  ])(
+    "touches no task of the trial's when it %s",
+    (_name, over, copies, reason) => {
+      const tasks = Array.from({ length: copies }, (_, i) => ({
+        ...trialTask,
+        ...over,
+        id: i + 1,
+      }))
+      const provider = { ...credential.provider, access_key_id: "key-id" }
+      const result = nas({
+        credentials: [{ ...credential, provider }],
+        tasks,
+      })()
+
+      expect(result.output).toContain(reason)
+      expect(result.status).toBe(1)
+      expect(result.calls).not.toMatch(writes)
+    },
+    30_000,
+  )
 
   it.each([
     [

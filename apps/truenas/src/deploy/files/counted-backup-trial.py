@@ -17,14 +17,15 @@ therefore not uploaded, else 1.
 """
 
 import hashlib
+import http.client
 import json
 import os
 import posixpath
 import ssl
+import stat
 import subprocess
 import sys
 import time
-import urllib.request
 from datetime import datetime
 
 DATASET_PATH = "/mnt/tank/backups/windows/gaming-pc"
@@ -137,16 +138,42 @@ def unprivileged():
         raise Failed("signed in as root: the failed night needs an account that a file can refuse")
 
 
+def check_fixture(source, files):
+    """Refuses a folder that holds anything but what the trial writes there: it would
+    be overwritten or uploaded. Nothing is followed through a link."""
+    foreign = Failed(f"{source} exists and is not the trial's: nothing in it was changed")
+    mine = os.geteuid()
+    found = os.lstat(source)
+    if not stat.S_ISDIR(found.st_mode) or found.st_uid != mine:
+        raise foreign
+    for name in os.listdir(source):
+        path = f"{source}/{name}"
+        found = os.lstat(path)
+        if name not in files or not stat.S_ISREG(found.st_mode):
+            raise foreign
+        if found.st_uid != mine or found.st_nlink != 1:
+            raise foreign
+        # A run that was cut off can leave a file without the permission to read it.
+        os.chmod(path, 0o600)
+        with open(path, "rb") as handle:
+            if handle.read(len(files[name]) + 1) != files[name]:
+                raise foreign
+
+
 def make_fixture(source):
     """A few files of this user's own, one of which it can refuse itself."""
     unprivileged()
-    if not exists(source):
+    files = {f"file-{n}.txt": f"failed attempt trial, file {n}\n".encode() for n in range(3)}
+    if os.path.lexists(source):
+        check_fixture(source, files)
+    else:
         midclt("filesystem.mkdir", {"path": source})
         owner = {"path": source, "uid": os.geteuid(), "gid": os.getegid()}
         midclt("filesystem.chown", owner, job=True)
-    for number in range(3):
-        with open(f"{source}/file-{number}.txt", "w") as handle:
-            handle.write(f"failed attempt trial, file {number}\n")
+    for name, content in files.items():
+        if not os.path.lexists(f"{source}/{name}"):
+            with open(f"{source}/{name}", "xb") as handle:
+                handle.write(content)
     unreadable = f"{source}/file-0.txt"
     os.chmod(unreadable, 0)
     try:
@@ -182,10 +209,20 @@ def provision(settings):
             "keep_last": KEEP,
             "enabled": False,
             "snapshot": snapshot,
+            # Anything set here would run, or be written or read, beside the backup.
+            "pre_script": "",
+            "post_script": "",
+            "args": "",
+            "include": [],
+            "cache_path": None,
+            "absolute_paths": False,
         }
         for name, (path, folder, snapshot) in wanted.items()
     }
     credentials, tasks, ours = trial_objects()
+    names = [t["description"] for t in tasks if t["description"] in wanted]
+    if len(credentials) > 1 or len(names) > len(ours):
+        raise Failed("the NAS holds the trial's credential or a task of it twice")
     if credentials:
         live = credentials[0]["provider"]
         if any(live.get(k) != v for k, v in provider.items() if live.get(k) != "********"):
@@ -303,13 +340,26 @@ def sha256(path):
     host = web["ui_address"][0]
     if host == "0.0.0.0":
         host = "127.0.0.1"
-    # The NAS's own web server, whose certificate names another host.
-    context = ssl._create_unverified_context()
+    # The NAS's own web server, at its own address. http.client takes no proxy from
+    # the environment and follows no redirect, so the token and the file stay here.
+    if web["ui_httpsredirect"]:
+        # Its certificate names another host.
+        context = ssl._create_unverified_context()
+        connection = http.client.HTTPSConnection(
+            host, web["ui_httpsport"], context=context, timeout=60
+        )
+    else:
+        connection = http.client.HTTPConnection(host, web["ui_port"], timeout=60)
     digest = hashlib.sha256()
-    url = f"http://{host}:{web['ui_port']}{url}"
-    with urllib.request.urlopen(url, context=context, timeout=60) as response:
+    try:
+        connection.request("GET", url)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise Failed(f"TrueNAS answered {response.status} to its own download")
         for block in iter(lambda: response.read(1 << 20), b""):
             digest.update(block)
+    finally:
+        connection.close()
     return digest.hexdigest()
 
 
@@ -437,7 +487,7 @@ def main():
     except NightLost as error:
         say(f"TRIAL FAILED: {error}")
         return 2
-    except (Failed, OSError) as error:
+    except (Failed, OSError, http.client.HTTPException) as error:
         say(f"TRIAL FAILED: {scrub(str(error))}")
         return 1
     return 0

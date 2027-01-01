@@ -18,6 +18,8 @@ const bucket = "smith-simms-family-truenas"
 
 const world = () => ({
   item: undefined as any,
+  // The titles of the items that record an asked-for key.
+  requests: [] as string[],
   // What was run and asked for, in order.
   commands: [] as string[],
   inputs: [] as any[],
@@ -109,6 +111,8 @@ const ports = (w: World): TrialPorts => ({
         [
           ["upload", "again"],
           ["hide", "hide"],
+          // An upload that was never finished.
+          ["start", "start"],
           ["upload", "upload"],
         ].map(([action, id]) => ({
           fileName: `${body.prefix}${pack}`,
@@ -129,11 +133,18 @@ const ports = (w: World): TrialPorts => ({
     const failed = { status: 1, stdout: "", stderr: "" }
     if (command === "ssh-keygen") return w.signs ? ok("") : failed
     if (line.startsWith("op item list")) {
-      return ok(w.item ? [{ id: "item", title: w.item.title }] : [])
+      return ok([
+        ...(w.item ? [{ id: "item", title: w.item.title }] : []),
+        ...w.requests.map((title) => ({ id: "request", title })),
+      ])
     }
     if (line.startsWith("op item get")) return ok(w.item)
     if (line.startsWith("op read")) {
       return ok(line.endsWith("/id") ? adminId : secrets[0])
+    }
+    if (line.startsWith("op item create")) {
+      w.requests.push(args[args.indexOf("--title") + 1])
+      return ok({})
     }
     if (line.includes("op item create")) {
       if (w.save !== "fails") w.item = JSON.parse(options!.input!)
@@ -189,6 +200,7 @@ describe("nx run truenas:counted-backup-trial", () => {
       "ssh-keygen -Y sign",
       "ssh preflight",
       "op read",
+      "op item create --category",
       "b2_create_key",
       "sh -c cat | op item create",
       "op item get",
@@ -207,9 +219,9 @@ describe("nx run truenas:counted-backup-trial", () => {
     await trial(w)
 
     // Saved once, and the second run used what the first saved.
-    expect(w.commands.filter((c) => c.includes("op item create"))).toHaveLength(
-      1,
-    )
+    expect(
+      w.commands.filter((c) => c.includes("cat | op item create")),
+    ).toHaveLength(1)
     const [first, second] = w.inputs
     expect(second).toEqual(first)
     expect(first).toMatchObject({
@@ -249,7 +261,7 @@ describe("nx run truenas:counted-backup-trial", () => {
     await expect(trial(w)).rejects.toThrow("was kept")
     w.save = "ok"
 
-    await expect(trial(w)).rejects.toThrow("Reconcile that first")
+    await expect(trial(w)).rejects.toThrow("never saved")
     expect(w.commands.filter((c) => c === "b2_create_key")).toHaveLength(1)
   })
 
@@ -289,6 +301,12 @@ describe("nx run truenas:counted-backup-trial", () => {
       await expect(trial(w)).rejects.toThrow(reason)
       expect(w.deleted).toEqual(deleted)
       expect(w.inputs).toEqual([])
+
+      // Whatever Backblaze lists by then, the next run asks for no second key.
+      w.createAnswers = true
+      w.leftKeys = []
+      await expect(trial(w)).rejects.toThrow("never saved")
+      expect(w.commands.filter((c) => c === "b2_create_key")).toHaveLength(1)
     },
   )
 

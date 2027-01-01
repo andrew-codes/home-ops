@@ -58,6 +58,8 @@ const script = path.join(
   "counted-backup-trial.py",
 )
 const keyNamePrefix = "smith-simms-truenas-counted-"
+// An item of this title, followed by a key's name, records that the key was asked for.
+const requestTitle = `${itemTitle} request `
 
 type TrialPorts = {
   fetch: typeof fetch
@@ -120,7 +122,15 @@ const savedSecrets = async (
     "json",
   ])
   const found = items.filter((item) => item.title === itemTitle)
-  if (found.length === 0) return undefined
+  if (found.length === 0) {
+    const asked = items.find((item) => item.title.startsWith(requestTitle))
+    if (asked) {
+      throw new Error(
+        `Nothing changed: a key was asked for and never saved. Check Backblaze for the key ${asked.title.slice(requestTitle.length)}, delete it there, then delete the 1Password item "${asked.title}".`,
+      )
+    }
+    return undefined
+  }
   if (found.length > 1) {
     throw new Error(`The vault holds ${found.length} items named ${itemTitle}.`)
   }
@@ -198,6 +208,18 @@ const newSecrets = async (
   } while (next)
   const keyName = `${keyNamePrefix}${randomBytes(4).toString("hex")}`
   logger.info(`Creating a key named ${keyName}.`)
+  // Recorded before the request: Backblaze may make a key that it never answers
+  // for, and may not list it yet when the next run looks.
+  must(trial.run, "Nothing changed: recording the key request", "op", [
+    "item",
+    "create",
+    "--category",
+    "Secure Note",
+    "--title",
+    `${requestTitle}${keyName}`,
+    "--vault",
+    vault,
+  ])
   let key: { id: string; key: string }
   try {
     const made = await call(withPorts, admin, "b2_create_key", {
@@ -213,7 +235,7 @@ const newSecrets = async (
     key = { id: made.applicationKeyId, key: made.applicationKey }
   } catch (error: any) {
     throw new Error(
-      `${error.message} ${await removeUnanswered(withPorts, admin, keyName)}`,
+      `${error.message} ${await removeUnanswered(withPorts, admin, keyName)} The 1Password item "${requestTitle}${keyName}" records the request.`,
     )
   }
   const password = randomBytes(32).toString("base64url")
@@ -279,7 +301,8 @@ const hiddenPacks = async (
       maxFileCount: 1000,
       ...next,
     })
-    files.push(...page.files)
+    // An unfinished upload is listed among the versions and is not one.
+    files.push(...page.files.filter((f: any) => f.action !== "start"))
     next = page.nextFileName
       ? { startFileName: page.nextFileName, startFileId: page.nextFileId }
       : {}
