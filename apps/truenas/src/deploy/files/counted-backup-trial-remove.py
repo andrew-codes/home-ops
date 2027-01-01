@@ -19,6 +19,11 @@ STEPS.update({"cloud_backup.delete": 15, "cloudsync.credentials.delete": 16})
 class Differs(Exception):
     """Its message is a word the command on the computer knows."""
 
+    def __init__(self, word, listed=()):
+        super().__init__(word)
+        # The trial's things that TrueNAS was seen to list.
+        self.listed = listed
+
 
 def delete(method, listing, found, label, removed, still):
     output(method, ["midclt", "call", method, json.dumps(found["id"])])
@@ -101,7 +106,7 @@ def remove(settings, removed, still):
                 delete("cloud_backup.delete", "cloud_backup.query", found, label(found), removed, still)
     tasks, credentials, _ = observe(settings)
     if tasks:
-        raise Differs("left")
+        raise Differs("left", names(tasks, []))
     for found in credentials:
         method, listing = "cloudsync.credentials.delete", "cloudsync.credentials.query"
         delete(method, listing, found, f'the credential "{CREDENTIAL}"', removed, still)
@@ -116,11 +121,12 @@ def main():
             remove(settings, removed, still)
             tasks, credentials, others = observe(settings)
             if tasks or credentials:
-                raise Differs("left")
+                raise Differs("left", names(tasks, credentials))
         print(json.dumps({"removed": removed, "present": names(tasks, credentials), "others": others}))
         return 0
     except Differs as error:
         stopped = str(error)
+        still += [name for name in error.listed if name not in still]
     except Failed as error:
         stopped = next(step for step, status in STEPS.items() if status == error.status)
     except Exception:

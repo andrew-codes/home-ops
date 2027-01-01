@@ -64,6 +64,8 @@ if broken and not state["afterDoing"]:
 answer = True
 if method == "cloud_backup.delete":
     state["cloud_backup.query"] = [t for t in state["cloud_backup.query"] if t["id"] != args[0]]
+    if args[0] == 2 and state.get("comesBack"):
+        state["cloud_backup.query"].append(state["comesBack"])
 elif method == "cloudsync.credentials.delete":
     state["cloudsync.credentials.query"] = [c for c in state["cloudsync.credentials.query"] if c["id"] != args[0]]
 else:
@@ -106,6 +108,7 @@ const makeNas = () => {
   const state = {
     writes: [] as string[],
     keeps: "",
+    comesBack: null as unknown,
     breakWrite: 0,
     afterDoing: false,
     "cloudsync.credentials.query": [
@@ -355,6 +358,10 @@ const receipt = (): Record<string, string> =>
       .map((match) => [match![1], match![2]]),
   )
 
+/** Every line the run printed about one thing. */
+const linesOn = (target: string): string[] =>
+  info.mock.calls.map(([line]) => line).filter((line) => line.includes(target))
+
 describe("removing the counted backup trial's leftovers", () => {
   beforeEach(() => {
     Object.assign(process.env, settings)
@@ -418,11 +425,21 @@ describe("removing the counted backup trial's leftovers", () => {
 
       await expect(remove(ports)).rejects.toThrow("still lists")
 
-      expect(receipt()[target]).toBe("still there")
-      expect(info).not.toHaveBeenCalledWith(`Removed ${target}.`)
+      expect(linesOn(target)).toEqual([`${target}: still there.`])
       expect(w.gone).toEqual([])
     },
   )
+
+  it("does not call a task removed when TrueNAS lists it again", async () => {
+    const { w, ports } = world()
+    w.nas.change((s) => (s.comesBack = s["cloud_backup.query"][0]))
+
+    await expect(remove(ports)).rejects.toThrow("still holds")
+
+    expect(linesOn(targets.gaming)).toEqual([`${targets.gaming}: still there.`])
+    expect(receipt()[targets.night]).toBe("removed by this run")
+    expect(w.gone).toEqual([])
+  })
 
   const others = "0".repeat(64)
   it.each([
@@ -470,7 +487,9 @@ describe("removing the counted backup trial's leftovers", () => {
 
       await expect(remove(ports)).rejects.toThrow("still lists")
 
-      expect(receipt()[targets.gaming]).toBe("still there")
+      expect(linesOn(targets.gaming)).toEqual([
+        `${targets.gaming}: still there.`,
+      ])
       expect(w.gone).toEqual(gone)
     },
   )

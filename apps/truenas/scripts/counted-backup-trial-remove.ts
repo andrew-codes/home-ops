@@ -322,10 +322,9 @@ const run = async (
             const stopped = (why: string) =>
               new Error(`Stopped on the NAS (exit ${done.status}): ${why}.`)
             if (!said) throw stopped("its reply could not be read")
-            for (const what of said.removed) {
-              removed(what)
-              logger.info(`Removed ${what}.`)
-            }
+            // Only the receipt at the end speaks of a thing: a later read can
+            // still take back what this reply says.
+            for (const what of said.removed) removed(what)
             if (done.status !== 0) {
               for (const what of said.still) state.set(what, "still there")
               throw stopped(nasStops[said.stopped])
@@ -361,7 +360,6 @@ const run = async (
         throw differs(`Backblaze still lists the key ${keyName}`)
       }
       removed(keyTarget)
-      logger.info(`Deleted the Backblaze key ${keyName}.`)
     }
 
     for (const [id, title] of items) {
@@ -381,7 +379,6 @@ const run = async (
         throw differs("an item that was archived is still listed")
       }
       removed(itemTarget(title))
-      logger.info(`Archived the 1Password item "${title}".`)
     }
 
     // Read back.
