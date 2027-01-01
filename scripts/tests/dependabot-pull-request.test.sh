@@ -71,7 +71,7 @@ check "Verify PR - Tests fails unless the tests job succeeded" "success" \
   '.jobs.run_tests.steps[0] | select(.run == "[ \"$TESTS\" = success ]") | .env.TESTS | select(. == "${{ needs.tests.result }}") | "success"'
 check "the only job in tests.yml with an if is the last one, and its if is always()" "verify always()" \
   '[.jobs | to_entries[] | select(.value | has("if")) | "\(.key) \(.value.if)"] | join(",")' tests_json
-check "the final gate waits for each of the twelve test parts" "firstmate_vm_1 firstmate_vm_2 firstmate_vm_3 firstmate_vm_4 mac_mini other_1 other_2 pve_1 pve_2 pve_3 pve_4 windows_ci" \
+check "the final gate waits for each of the seventeen test parts" "firstmate_vm_1 firstmate_vm_2 firstmate_vm_3 firstmate_vm_4 mac_mini other_1 other_2 pihole_1 pihole_2 pve_1 pve_2 pve_3 pve_4 scripts_1 scripts_2 scripts_3 windows_ci" \
   '[.jobs.verify.needs[]] | sort | join(" ")' tests_json
 check "the final gate waits for every job in the reusable workflow" "true" \
   '([.jobs | keys[] | select(. != "verify")] | sort) == (.jobs.verify.needs | sort)' tests_json
@@ -125,7 +125,7 @@ check "each firstmate-vm part runs its own Python selection" "true" \
   '[range(1;5) as $i | .jobs["firstmate_vm_" + ($i|tostring)].steps[] | select(.name == "Run firstmate-vm Python tests") | .run == ("python3 tests/ci_parts.py --part " + (($i-1)|tostring) + " --parts 4 --processes 4")] == [true,true,true,true]' tests_json
 check "test jobs and test steps do not forgive failures" "0" \
   '[.jobs | to_entries[] | select(.key != "verify") | (.value | select(has("continue-on-error"))), (.value.steps[] | select((.name // "") | test("^Run .* tests$")) | select(has("continue-on-error")))] | length' tests_json
-check "all eight Node jobs use the shared test setup" "8" \
+check "all thirteen Node jobs use the shared test setup" "13" \
   '[.jobs[].steps[] | select(.uses == "./.github/actions/test-node-setup")] | length' tests_json
 check "the shared test setup enables the Docker cache, Node and Yarn" "./.github/actions/docker-hub-cache actions/setup-node@v4 scripts/bin/use-yarn.sh yarn" \
   '[(.runs.steps[] | select(.name == "Use the Docker Hub cache") | .uses), (.runs.steps[] | select(.name == "Use Node.js") | .uses), (.runs.steps[] | select(.name == "Use Yarn") | .run), (.runs.steps[] | select(.name == "Install deps") | .run)] | join(" ")' setup_json
@@ -154,10 +154,10 @@ check "Verify PR - Tests cannot be skipped or forgiven" "none none none" \
     (.jobs.run_tests | if has("continue-on-error") then "coe" else "none" end)] | join(" ")'
 
 # A step-level `if` on a test step, or on the package step, would skip it for Dependabot.
-check "the test steps stay enabled for every actor" "12" \
+check "the test steps stay enabled for every actor" "17" \
   '[.jobs[].steps[] | select((.name // "") | test("^Run .* tests$")) | select(has("if") | not)] | length' tests_json
 check "only Coverage and its PR artifacts have conditions" \
-  "Coverage,Record the tested coverage tree,Keep the tested coverage,Coverage,Record the tested coverage tree,Keep the tested coverage" \
+  "Record the tested coverage tree,Keep the tested coverage,Record the tested coverage tree,Keep the tested coverage,Coverage,Record the tested coverage tree,Keep the tested coverage,Coverage,Record the tested coverage tree,Keep the tested coverage" \
   '[.jobs[].steps[] | select(has("if")) | .name] | join(",")' tests_json
 check "Compile affected apps stays enabled for every actor" "1" \
   '[.jobs[].steps[]? | select(.name == "Compile affected apps") | select(has("if") | not)] | length'
@@ -167,8 +167,8 @@ check "Compile affected apps stays enabled for every actor" "1" \
 check "Coverage runs after failed tests, except for dependabot[bot]" \
   "always() && github.actor != 'dependabot[bot]',always() && github.actor != 'dependabot[bot]'" \
   '[.jobs.other_1.steps[], .jobs.other_2.steps[] | select(.name == "Coverage") | .if] | join(",")' tests_json
-check "both successful PR test parts keep their own tree and coverage" "true" \
-  '[range(1;3) as $n | .jobs["other_" + ($n|tostring)].steps as $s |
+check "each successful PR job with reports keeps its own tree and coverage" "true" \
+  '[(["other_1",1], ["other_2",2], ["pihole_1",3], ["pihole_2",4]) as [$job, $n] | .jobs[$job].steps as $s |
     ($s | any(.name == "Record the tested coverage tree" and .if == "success() && github.event_name == '\''pull_request'\''" and .run == "git rev-parse '\''HEAD^{tree}'\'' > tested-tree.txt")) and
     ($s | any(.name == "Keep the tested coverage" and .if == "success() && github.event_name == '\''pull_request'\''" and .uses == "actions/upload-artifact@v4" and .with.name == ("coverage-part-" + ($n|tostring)) and .with."include-hidden-files" == true and .with.overwrite == true and (.with.path | contains("**/.test-runs/unit/lcov.info"))))] | all' tests_json
 check "main uploads the kept reports under the merge SHA" "true" \

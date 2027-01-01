@@ -1,0 +1,12 @@
+name: Install kubeseal
+description: Install the pinned kubeseal that tests seal with.
+runs:
+  using: composite
+  steps:
+    - name: Install kubeseal
+      shell: bash
+      run: |
+        curl -sSfL -o kubeseal.tar.gz https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.36.0/kubeseal-0.36.0-linux-amd64.tar.gz
+        echo "c0e6f37dae3b8c7538b4d46fe1fb624ca58d9d823bd5dfdd7c8c4d3d626bf5f7  kubeseal.tar.gz" | sha256sum --check
+        sudo tar -xzf kubeseal.tar.gz -C /usr/local/bin kubeseal
+        rm kubeseal.tar.gz

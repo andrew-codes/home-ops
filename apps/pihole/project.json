@@ -60,6 +60,14 @@
       "options": {
         "command": "jest && scripts/test-rules.sh && scripts/test-scrape.sh && scripts/test-terraform.sh",
         "cwd": "{projectRoot}"
+      },
+      "configurations": {
+        "ci-part-1": {
+          "command": "jest -t '^(a Pi-hole that lost|two Pi-holes)'"
+        },
+        "ci-part-2": {
+          "command": "jest -t '^(?!a Pi-hole that lost|two Pi-holes)' && scripts/test-rules.sh && scripts/test-scrape.sh && scripts/test-terraform.sh"
+        }
       }
     },
     "lint": {

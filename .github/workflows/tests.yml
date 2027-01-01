@@ -1,7 +1,7 @@
 name: "Run all tests"
 
 # Each part is a separate dependency of the final job, so a skipped or cancelled part fails it.
-# The pve and firstmate-vm Python tests run in four parts apiece.
+# The pve and firstmate-vm Python tests run in four parts apiece, the scripts tests in three, and the pihole tests in two.
 on:
   workflow_call:
     inputs:
@@ -214,6 +214,130 @@ jobs:
       - name: Run mac-mini tests
         run: yarn nx run mac-mini:test
 
+  pihole_1:
+    name: Tests - pihole (part 1 of 2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/test-node-setup
+      - name: Run pihole part 1 tests
+        run: yarn nx run pihole:test:ci-part-1
+      - name: Record the tested coverage tree
+        if: success() && github.event_name == 'pull_request'
+        run: git rev-parse 'HEAD^{tree}' > tested-tree.txt
+      - name: Keep the tested coverage
+        if: success() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-part-3
+          path: |
+            tested-tree.txt
+            **/.test-runs/unit/lcov.info
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+
+  pihole_2:
+    name: Tests - pihole (part 2 of 2)
+    runs-on: ubuntu-latest
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/test-node-setup
+      # The certificate check runs the real provider.
+      - name: Use Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.15.3"
+          terraform_wrapper: false
+      - name: Run pihole part 2 tests
+        run: yarn nx run pihole:test:ci-part-2
+      - name: Record the tested coverage tree
+        if: success() && github.event_name == 'pull_request'
+        run: git rev-parse 'HEAD^{tree}' > tested-tree.txt
+      - name: Keep the tested coverage
+        if: success() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-part-4
+          path: |
+            tested-tree.txt
+            **/.test-runs/unit/lcov.info
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+
+  scripts_1:
+    name: Tests - scripts (part 1 of 3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/test-node-setup
+      - name: Run scripts part 1 tests
+        # Streamed, so that the log dates each test command.
+        run: yarn nx run scripts:ci-part-1 --output-style=stream
+
+  scripts_2:
+    name: Tests - scripts (part 2 of 3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/test-node-setup
+      - name: Run scripts part 2 tests
+        # Streamed, so that the log dates each test command.
+        run: yarn nx run scripts:ci-part-2 --output-style=stream
+
+  scripts_3:
+    name: Tests - scripts (part 3 of 3)
+    runs-on: ubuntu-latest
+    timeout-minutes: 105
+    steps:
+      - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
+        with:
+          fetch-depth: 0
+          ref: ${{ inputs.ref }}
+      - uses: ./.github/actions/test-node-setup
+      # The password rotation test seals with the real kubeseal.
+      - uses: ./.github/actions/kubeseal
+      - name: Run scripts part 3 tests
+        # Streamed, so that the log dates each test command.
+        run: yarn nx run scripts:ci-part-3 --output-style=stream
+
   other_1:
     name: Tests - remaining projects (part 1 of 2)
     runs-on: ubuntu-latest
@@ -234,12 +358,7 @@ jobs:
         with:
           terraform_version: "1.15.3"
           terraform_wrapper: false
-      - name: Install kubeseal
-        run: |
-          curl -sSfL -o kubeseal.tar.gz https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.36.0/kubeseal-0.36.0-linux-amd64.tar.gz
-          echo "c0e6f37dae3b8c7538b4d46fe1fb624ca58d9d823bd5dfdd7c8c4d3d626bf5f7  kubeseal.tar.gz" | sha256sum --check
-          sudo tar -xzf kubeseal.tar.gz -C /usr/local/bin kubeseal
-          rm kubeseal.tar.gz
+      - uses: ./.github/actions/kubeseal
       - name: Run remaining tests
         run: |
           projects="$(python3 scripts/bin/ci-test-parts.py projects 1)"
@@ -294,12 +413,7 @@ jobs:
         with:
           terraform_version: "1.15.3"
           terraform_wrapper: false
-      - name: Install kubeseal
-        run: |
-          curl -sSfL -o kubeseal.tar.gz https://github.com/bitnami-labs/sealed-secrets/releases/download/v0.36.0/kubeseal-0.36.0-linux-amd64.tar.gz
-          echo "c0e6f37dae3b8c7538b4d46fe1fb624ca58d9d823bd5dfdd7c8c4d3d626bf5f7  kubeseal.tar.gz" | sha256sum --check
-          sudo tar -xzf kubeseal.tar.gz -C /usr/local/bin kubeseal
-          rm kubeseal.tar.gz
+      - uses: ./.github/actions/kubeseal
       - name: Run remaining tests
         run: |
           projects="$(python3 scripts/bin/ci-test-parts.py projects 2)"
@@ -334,7 +448,26 @@ jobs:
   verify:
     name: All test jobs succeeded
     if: always()
-    needs: [firstmate_vm_1, firstmate_vm_2, firstmate_vm_3, firstmate_vm_4, pve_1, pve_2, pve_3, pve_4, windows_ci, mac_mini, other_1, other_2]
+    needs:
+      [
+        firstmate_vm_1,
+        firstmate_vm_2,
+        firstmate_vm_3,
+        firstmate_vm_4,
+        pve_1,
+        pve_2,
+        pve_3,
+        pve_4,
+        windows_ci,
+        mac_mini,
+        pihole_1,
+        pihole_2,
+        scripts_1,
+        scripts_2,
+        scripts_3,
+        other_1,
+        other_2,
+      ]
     runs-on: ubuntu-latest
     steps:
       - name: Fail unless every test job succeeded

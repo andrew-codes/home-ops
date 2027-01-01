@@ -33,7 +33,7 @@ Break-glass, when the gateway, Tailscale or Pi-hole is down: the direct addresse
 
 The workflow [`flux-artifact.yml`](.github/workflows/flux-artifact.yml) publishes `clusters/`, `infrastructure/` and `deployments/` (every path a Flux Kustomization uses) to `ghcr.io/andrew-codes/home-ops-flux`, tagged `latest` and the short commit SHA. The main build, "Publish affected apps", calls it only after the files have passed tests. The package is public, so Flux pulls it with no credentials.
 
-For a merge, the main build reuses the pull request tests only when the merge tree matches its second parent, both `Verify PR - Tests` and `Verify PR - Package` succeeded from GitHub Actions, and both sets of tested coverage reports are available for that tree. It uploads those reports for the merge commit to Codecov. An upload failure is shown in the job log but does not fail the build. A direct push, a different tree, missing checks or reports, or a failed read runs the full tests. If the decision job fails, neither publish job runs.
+For a merge, the main build reuses the pull request tests only when the merge tree matches its second parent, both `Verify PR - Tests` and `Verify PR - Package` succeeded from GitHub Actions, and every set of tested coverage reports is available for that tree. It uploads those reports for the merge commit to Codecov. An upload failure is shown in the job log but does not fail the build. A direct push, a different tree, missing checks or reports, or a failed read runs the full tests. If the decision job fails, neither publish job runs.
 
 Flux reads the artifact instead of cloning the repo (a clone of `main` carries about 240 MB of committed `.yarn/cache`, and it timed out at half that size):
 
