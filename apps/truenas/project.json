@@ -80,6 +80,13 @@
         "mode": "apply"
       }
     },
+    "counted-backup-trial": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/counted-backup-trial.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
     "b2-key-switch": {
       "executor": "@ha/nx-executors:invoke",
       "options": {

@@ -77,6 +77,7 @@ type Account = {
   capabilities: string[]
   buckets: { id: string; name: string | null }[] | null
   namePrefix: string | null
+  s3ApiUrl?: string
 }
 
 type Run = (
@@ -231,7 +232,7 @@ const authorize = async (
       `Backblaze refused to sign in the key ${ending(key.id)}: HTTP ${response.status}.`,
     )
   }
-  const { apiUrl, allowed } = response.body.apiInfo.storageApi
+  const { apiUrl, s3ApiUrl, allowed } = response.body.apiInfo.storageApi
   if (!backblazeAddress.test(apiUrl)) {
     throw new Error("Backblaze named an address that is not its own.")
   }
@@ -242,6 +243,7 @@ const authorize = async (
     capabilities: allowed.capabilities,
     buckets: allowed.buckets,
     namePrefix: allowed.namePrefix,
+    s3ApiUrl,
   }
 }
 
@@ -945,4 +947,5 @@ const run = async (
 }
 
 export default run
-export type { Ports }
+export { authorize, call, ending, must, parsed, realPorts }
+export type { Account, Key, Ports, Run }
