@@ -52,9 +52,9 @@ check "main runs its tests through tests.yml" "./.github/workflows/tests.yml" \
   '.jobs.test.uses // "missing"' main_json
 check "deploy-all runs its tests through tests.yml" "./.github/workflows/tests.yml" \
   '.jobs.test.uses // "missing"' all_json
-# `needs` alone still lets a job run after a failed test when it has an `if` like always(), so
+# `needs` alone still lets a job run after a failed gate when it has an `if` like always(), so
 # publishing must have no condition of its own: the default is success().
-check "main publishes only after its tests job succeeded" "test none" \
+check "main publishes only after its test gate succeeded" "gate none" \
   '[(.jobs.publish.needs | if type == "array" then join(" ") else . end), (.jobs.publish | if has("if") then "if" else "none" end)] | join(" ")' main_json
 check "deploy-all publishes only after its tests job succeeded" "test none" \
   '[(.jobs.deploy.needs | if type == "array" then join(" ") else . end), (.jobs.deploy | if has("if") then "if" else "none" end)] | join(" ")' all_json
@@ -154,7 +154,8 @@ check "Verify PR - Tests cannot be skipped or forgiven" "none none none" \
 # A step-level `if` on a test step, or on the package step, would skip it for Dependabot.
 check "the test steps stay enabled for every actor" "12" \
   '[.jobs[].steps[] | select((.name // "") | test("^Run .* tests$")) | select(has("if") | not)] | length' tests_json
-check "no step in tests.yml has an if but Coverage" "Coverage,Coverage" \
+check "only Coverage and its PR artifacts have conditions" \
+  "Coverage,Record the tested coverage tree,Keep the tested coverage,Coverage,Record the tested coverage tree,Keep the tested coverage" \
   '[.jobs[].steps[] | select(has("if")) | .name] | join(",")' tests_json
 check "Compile affected apps stays enabled for every actor" "1" \
   '[.jobs[].steps[]? | select(.name == "Compile affected apps") | select(has("if") | not)] | length'
@@ -164,6 +165,14 @@ check "Compile affected apps stays enabled for every actor" "1" \
 check "Coverage runs after failed tests, except for dependabot[bot]" \
   "always() && github.actor != 'dependabot[bot]',always() && github.actor != 'dependabot[bot]'" \
   '[.jobs.other_1.steps[], .jobs.other_2.steps[] | select(.name == "Coverage") | .if] | join(",")' tests_json
+check "both successful PR test parts keep their own tree and coverage" "true" \
+  '[range(1;3) as $n | .jobs["other_" + ($n|tostring)].steps as $s |
+    ($s | any(.name == "Record the tested coverage tree" and .if == "success() && github.event_name == '\''pull_request'\''" and .run == "git rev-parse '\''HEAD^{tree}'\'' > coverage-tree.txt")) and
+    ($s | any(.name == "Keep the tested coverage" and .if == "success() && github.event_name == '\''pull_request'\''" and .uses == "actions/upload-artifact@v4" and .with.name == ("coverage-part-" + ($n|tostring)) and .with."include-hidden-files" == true and .with.overwrite == true and (.with.path | contains("**/.test-runs/unit/lcov.info"))))] | all' tests_json
+check "main uploads the kept reports under the merge SHA" "true" \
+  '.jobs.coverage | (.needs == "decide") and (.if == "needs.decide.outputs.skip == '\''true'\''") and
+    (any(.steps[]; .uses == "actions/download-artifact@v4" and .with.name == "tested-coverage")) and
+    (any(.steps[]; .uses == "codecov/codecov-action@v5" and ."continue-on-error" == true and .with.override_commit == "${{ github.sha }}" and .with.files == "${{ steps.reports.outputs.files }}" and .with.disable_search == true and .with."fail_ci_if_error" == true))' main_json
 
 check "a Codecov error does not fail a test job" "true,true" \
   '[.jobs.other_1.steps[], .jobs.other_2.steps[] | select(.name == "Coverage") | ."continue-on-error"] | join(",")' tests_json

@@ -64,8 +64,38 @@ callers() { # Prints the file and the called path of each job that calls the wor
 }
 check "the main build is the only workflow that calls it" "commit-main.yml ./.github/workflows/flux-artifact.yml" "$(callers)"
 # Without an if of its own, a job waits for its needs to succeed.
-check "the main build calls it only after its tests job succeeded" "test none" \
+check "the main build calls it only after its gate succeeded" "gate none" \
   "$(job main '.[] | select(.uses == "./.github/workflows/flux-artifact.yml") | "\(.needs | list) \(if has("if") then "if" else "none" end)"')"
+check "the decision uses the pushed commit and the real decision script" \
+  '${{ github.sha }} python3 scripts/bin/publish-tested.py ${{ steps.decide.outputs.skip }}' \
+  "$(job main '.decide | "\(.steps[0].with.ref) \(.steps[1].run) \(.outputs.skip)"')"
+check "tests are skipped only when the deciding job says so" \
+  "decide needs.decide.outputs.skip != 'true'" "$(job main '.test | "\(.needs | list) \(.if)"')"
+check "a reuse decision keeps only the checked reports" \
+  "steps.decide.outputs.skip == 'true' actions/upload-artifact@v4 \${{ runner.temp }}/verified-coverage/reports" \
+  "$(job main '.decide.steps[2] | "\(.if) \(.uses) \(.with.path)"')"
+check "the report list is passed to Codecov without automatic search" \
+  'tested-coverage ${{ steps.reports.outputs.files }} true ${{ github.sha }}' \
+  "$(job main '.coverage.steps | "\(.[1].with.path) \(.[3].with.files) \(.[3].with.disable_search) \(.[3].with.override_commit)"')"
+check "the gate waits for the decision and tests, even when either was skipped or failed" \
+  "decide test always() && !cancelled()" "$(job main '.gate | "\(.needs | list) \(.if)"')"
+check "the gate reads the results and decision output" \
+  '${{ needs.decide.result }} ${{ needs.decide.outputs.skip }} ${{ needs.test.result }}' \
+  "$(job main '.gate.steps[0].env | "\(.DECISION) \(.SKIP) \(.TEST)"')"
+check "the gate step cannot be skipped or forgiven" "none none none" \
+  "$(job main '.gate | "\(if has("continue-on-error") then "coe" else "none" end) \(.steps[0] | if has("if") then "if" else "none" end) \(.steps[0] | if has("continue-on-error") then "coe" else "none" end)"')"
+gate_script="$(job main '.gate.steps[0].run')"
+for decision in success failure cancelled skipped; do
+  for result in success failure cancelled skipped; do
+    for skip in true false empty; do
+      actual=failure expected=failure
+      [ "$skip" != empty ] || skip=''
+      if DECISION="$decision" TEST="$result" SKIP="$skip" bash -eo pipefail -c "$gate_script"; then actual=success; fi
+      case "$decision:$result:$skip" in success:success:* | success:skipped:true) expected=success ;; esac
+      check "gate with decision=$decision test=$result skip=$skip" "$expected" "$actual"
+    done
+  done
+done
 check "a manual run starts all tests" "./.github/workflows/tests.yml github.event_name == 'workflow_dispatch'" \
   "$(job flux '.test | "\(.uses) \(.if)"')"
 check "the publish job waits for the tests of a manual run" "test" "$(job flux '.publish.needs | list')"
