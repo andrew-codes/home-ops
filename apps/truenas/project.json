@@ -87,6 +87,13 @@
         "cwd": "{projectRoot}"
       }
     },
+    "counted-backup-trial-remove": {
+      "executor": "@ha/nx-executors:invoke",
+      "options": {
+        "module": "scripts/counted-backup-trial-remove.ts",
+        "cwd": "{projectRoot}"
+      }
+    },
     "b2-key-switch": {
       "executor": "@ha/nx-executors:invoke",
       "options": {
