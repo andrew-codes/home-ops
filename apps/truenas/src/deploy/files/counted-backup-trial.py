@@ -2,22 +2,35 @@
 """The counted backup trial on the NAS, run by scripts/counted-backup-trial.ts.
 
 Backs up the gaming-pc dataset 5 times with TrueNAS's restic backup (cloud_backup,
-keep_last 4) and restores one file. It reads its settings, secrets included, as JSON
-on standard input, and hands secrets to midclt the same way, never as arguments.
-It writes no file into the dataset and deletes nothing itself.
+keep_last 4) and restores one file. Then, on a few small files of its own, checks that
+a night that ends with a partial backup still leaves the last 4 successful ones. It
+reads its settings, secrets included, as JSON on standard input, and hands secrets to
+midclt and restic there or in the environment, never as arguments. It writes no file
+into the dataset and deletes nothing itself.
+
+With {"mode": "preflight"} it only reads, and prints where the gaming-pc dataset is
+backed up today.
+
+It exits 0 when everything held, 2 when only the failed night did not, else 1.
 """
 
 import hashlib
 import json
+import os
 import posixpath
+import ssl
 import subprocess
 import sys
 import time
+import urllib.request
+from datetime import datetime
 
 DATASET_PATH = "/mnt/tank/backups/windows/gaming-pc"
 FOLDER = "counted/gaming-pc-trial"
 NAME = "Counted backup trial - gaming-pc"
 CREDENTIAL = "Backblaze B2 counted backups"
+NIGHT_FOLDER = "counted/failed-attempt-trial"
+NIGHT_NAME = "Counted backup trial - failed attempt"
 KEEP = 4
 RUNS = 5
 MAX_LISTINGS = 200
@@ -25,6 +38,10 @@ secrets = []
 
 
 class Failed(Exception):
+    pass
+
+
+class NightLost(Failed):
     pass
 
 
@@ -80,7 +97,32 @@ def kept_wrongly(before, after):
     return None
 
 
-def credential(settings):
+def gaming_pc_sync():
+    """Where the cloud sync backs the dataset up today: the bucket and its folder."""
+    syncs = midclt("cloudsync.query")
+    found = [s for s in syncs if s["path"] == DATASET_PATH]
+    if len(found) != 1:
+        raise Failed(f"{len(found)} cloud sync tasks back up {DATASET_PATH}, not 1")
+    bucket = found[0]["attributes"].get("bucket")
+    for sync in syncs:
+        folder = (sync["attributes"].get("folder") or "").strip("/")
+        if sync["attributes"].get("bucket") == bucket and folder.split("/")[0] in ("", "counted"):
+            raise Failed(f'the cloud sync "{sync["description"]}" writes into the trial\'s folder')
+    return {"bucket": bucket, "folder": found[0]["attributes"].get("folder")}
+
+
+def trial_objects():
+    credentials = midclt("cloudsync.credentials.query", [["name", "=", CREDENTIAL]])
+    tasks = midclt("cloud_backup.query")
+    ours = {t["description"]: t for t in tasks if t["description"] in (NAME, NIGHT_NAME)}
+    return credentials, tasks, ours
+
+
+def provision(settings):
+    """The trial's credential and two tasks, made where missing. Nothing is changed
+    unless everything that is there already is the trial's own and at rest."""
+    if gaming_pc_sync()["bucket"] != settings["bucket"]:
+        raise Failed("the gaming-pc cloud sync no longer uploads to the bucket of the key")
     provider = {
         "type": "S3",
         "access_key_id": settings["keyId"],
@@ -88,47 +130,77 @@ def credential(settings):
         "endpoint": settings["endpoint"],
         "region": settings["region"],
     }
-    payload = {"name": CREDENTIAL, "provider": provider}
-    found = midclt("cloudsync.credentials.query", [["name", "=", CREDENTIAL]])
-    if not found:
-        return midclt("cloudsync.credentials.create", secret=payload)["id"]
-    live = found[0]["provider"]
-    if any(live.get(name) != value for name, value in provider.items()):
-        midclt("cloudsync.credentials.update", found[0]["id"], secret=payload)
-    return found[0]["id"]
-
-
-def task(settings, credential_id):
     wanted = {
-        "description": NAME,
-        "path": DATASET_PATH,
-        "attributes": {"bucket": settings["bucket"], "folder": FOLDER},
-        "keep_last": KEEP,
-        "enabled": False,
-        "snapshot": True,
+        NAME: (DATASET_PATH, FOLDER, True),
+        NIGHT_NAME: (settings["nightSource"], NIGHT_FOLDER, False),
     }
-    found = midclt("cloud_backup.query", [["description", "=", NAME]])
-    if not found:
-        payload = {**wanted, "credentials": credential_id, "password": settings["password"]}
-        return midclt("cloud_backup.create", secret=payload)["id"]
-    live = found[0]
-    attributes = {k: live["attributes"].get(k) for k in wanted["attributes"]}
-    differing = [
-        name
-        for name, value in wanted.items()
-        if (attributes if name == "attributes" else live.get(name)) != value
-    ]
-    if live["credentials"]["id"] != credential_id:
-        differing.append("credentials")
-    if differing:
-        raise Failed(f'the task "{NAME}" exists and differs in {", ".join(differing)}')
-    # A run that was cut off can leave its exclusion behind.
-    midclt("cloud_backup.update", live["id"], {"exclude": []})
-    return live["id"]
+    wanted = {
+        name: {
+            "description": name,
+            "path": path,
+            "attributes": {"bucket": settings["bucket"], "folder": folder},
+            "keep_last": KEEP,
+            "enabled": False,
+            "snapshot": snapshot,
+        }
+        for name, (path, folder, snapshot) in wanted.items()
+    }
+    credentials, tasks, ours = trial_objects()
+    if credentials:
+        live = credentials[0]["provider"]
+        if any(live.get(k) != v for k, v in provider.items() if live.get(k) != "********"):
+            raise Failed(f'the credential "{CREDENTIAL}" exists and is not the trial\'s')
+    for task in tasks:
+        attributes = task["attributes"]
+        if (
+            task["description"] not in wanted
+            and attributes.get("bucket") == settings["bucket"]
+            and (attributes.get("folder") or "").strip("/").split("/")[0] in ("", "counted")
+        ):
+            raise Failed(f'the task "{task["description"]}" writes into the trial\'s folder')
+    for name, task in ours.items():
+        want = wanted[name]
+        live = {**task, "attributes": {k: task["attributes"].get(k) for k in want["attributes"]}}
+        differing = [k for k, v in want.items() if live.get(k) != v]
+        if not credentials or task["credentials"]["id"] != credentials[0]["id"]:
+            differing.append("credentials")
+        if task.get("password") not in (None, "********", settings["password"]):
+            differing.append("password")
+        if differing:
+            raise Failed(f'the task "{name}" exists and differs in {", ".join(differing)}')
+        if (task.get("job") or {}).get("state") in ("WAITING", "RUNNING"):
+            raise Failed(f'the task "{name}" is running')
+
+    if credentials:
+        credential_id = credentials[0]["id"]
+    else:
+        payload = {"name": CREDENTIAL, "provider": provider}
+        credential_id = midclt("cloudsync.credentials.create", secret=payload)["id"]
+    if not os.path.isdir(settings["nightSource"]):
+        os.makedirs(settings["nightSource"])
+    for number in range(3):
+        with open(f'{settings["nightSource"]}/file-{number}.txt', "w") as handle:
+            handle.write(f"failed attempt trial, file {number}\n")
+    ids = {}
+    for name, want in wanted.items():
+        if name in ours:
+            ids[name] = ours[name]["id"]
+            # A run that was cut off can leave its exclusion behind.
+            midclt("cloud_backup.update", ids[name], {"exclude": []})
+        else:
+            payload = {**want, "credentials": credential_id, "password": settings["password"]}
+            ids[name] = midclt("cloud_backup.create", secret=payload)["id"]
+    return ids
 
 
 def snapshots(task_id):
-    found = midclt("cloud_backup.list_snapshots", task_id)
+    try:
+        found = midclt("cloud_backup.list_snapshots", task_id)
+    except Failed as error:
+        # Only a task's first backup makes its repository.
+        if "Is there a repository at the following location?" not in str(error):
+            raise
+        return []
     return [s["id"] for s in sorted(found, key=lambda s: moment(s["time"]))]
 
 
@@ -169,30 +241,51 @@ def files_in(task_id, snapshot_id):
 
 
 def choose(files):
-    """The file left out of the later backups, so prune has data to delete, and the one restored."""
+    """The file left out of the later backups, so prune has data to delete, and the one restored:
+    the smallest other one that the dataset still holds as it was backed up."""
     if files:
         left_out = max(files, key=lambda f: f["size"])
         others = [f for f in files if f["name"] != left_out["name"] and f["size"] < 1 << 30]
-        if others:
-            return left_out, min(others, key=lambda f: f["size"])
-    raise Failed("the snapshot does not hold two files with different names to test with")
+        for chosen in sorted(others, key=lambda f: f["size"]):
+            if unchanged(chosen):
+                return left_out, chosen
+    raise Failed("the snapshot does not hold two unchanged files with different names to test with")
+
+
+def seconds(value):
+    value = moment(value)
+    if isinstance(value, str):
+        return datetime.fromisoformat(value).timestamp()
+    # midclt prints a time as milliseconds; stat gives seconds.
+    return value / 1000 if value > 1e11 else value
 
 
 def sha256(path):
+    """Of the file's content, read by TrueNAS itself, which may read every file."""
+    _, url = midclt("core.download", "filesystem.get", [path], "counted-backup-trial")
+    port = midclt("system.general.config")["ui_port"]
+    # The NAS's own web server on the loopback address, whose certificate names another host.
+    context = ssl._create_unverified_context()
     digest = hashlib.sha256()
-    try:
-        with open(path, "rb") as handle:
-            for block in iter(lambda: handle.read(1 << 20), b""):
-                digest.update(block)
-    except OSError:  # not readable by this user, or gone since the backup
-        return None
+    with urllib.request.urlopen(f"http://127.0.0.1:{port}{url}", context=context) as response:
+        for block in iter(lambda: response.read(1 << 20), b""):
+            digest.update(block)
     return digest.hexdigest()
+
+
+def unchanged(chosen):
+    """Whether the file in the dataset is still as the snapshot lists it."""
+    try:
+        live = midclt("filesystem.stat", DATASET_PATH + chosen["path"])
+    except Failed:
+        return False
+    return live["size"] == chosen["size"] and abs(seconds(live["mtime"]) - seconds(chosen["mtime"])) < 1
 
 
 def restore(task_id, snapshot_id, chosen, directory):
     target = f"{directory}/restore-{int(time.time())}"
     for path in (directory, target):
-        if not exists(path):
+        if not os.path.isdir(path):
             midclt("filesystem.mkdir", {"path": path})
     folder, name = posixpath.split(chosen["path"])
     midclt(
@@ -209,24 +302,67 @@ def restore(task_id, snapshot_id, chosen, directory):
     if size != chosen["size"]:
         raise Failed(f"the restored file has {size} bytes, not {chosen['size']}")
     got, source = sha256(restored), sha256(DATASET_PATH + chosen["path"])
-    if got and source and got != source:
-        raise Failed("the restored file's SHA-256 differs from the file in the dataset")
-    how = "SHA-256 and size match" if got and source else "size matches; the file in the dataset could not be read for a SHA-256"
-    say(f"Restore: 1 file restored to {target}, {how}.")
+    if not unchanged(chosen):
+        raise Failed("the file in the dataset changed during the restore; run the trial again")
+    if got != source:
+        raise Failed("the restored file's content differs from the file in the dataset")
+    say(f"Restore: 1 file restored to {target}; its SHA-256 matches the file in the dataset.")
 
 
-def exists(path):
+def partial_backup(settings):
+    """A backup by restic itself, as this user, who cannot read one of the files: restic
+    saves the snapshot without it and exits 3, which fails a TrueNAS job before it
+    forgets anything."""
+    source = settings["nightSource"]
+    unreadable = f"{source}/file-0.txt"
+    os.chmod(unreadable, 0)
     try:
-        midclt("filesystem.stat", path)
-    except Failed:
-        return False
-    return True
+        done = subprocess.run(
+            ["restic", "--no-cache", "-r",
+             f"s3:{settings['endpoint']}/{settings['bucket']}/{NIGHT_FOLDER}", "backup", "."],
+            cwd=source,
+            env={
+                **os.environ,
+                "AWS_ACCESS_KEY_ID": settings["keyId"],
+                "AWS_SECRET_ACCESS_KEY": settings["key"],
+                "RESTIC_PASSWORD": settings["password"],
+            },
+            capture_output=True,
+            text=True,
+        )
+    finally:
+        os.chmod(unreadable, 0o600)
+    if done.returncode != 3:
+        raise Failed(f"could not make a partial backup: restic exited {done.returncode}, not 3")
+
+
+def failed_night(task_id, settings):
+    """4 good backups, one that ends partial, then a good one: the last 4 good ones must stay."""
+    say("A failed night, on a few small files of the trial's own:")
+    good = [backup(task_id, number) for number in range(1, KEEP + 1)]
+    before = snapshots(task_id)
+    partial_backup(settings)
+    partial = [i for i in snapshots(task_id) if i not in before]
+    if len(partial) != 1:
+        raise Failed(f"the partial backup added {len(partial)} snapshots, not 1")
+    midclt("cloud_backup.sync", task_id, job=True)
+    after = snapshots(task_id)
+    newest = [i for i in after if i not in before + partial]
+    wanted = (good + newest)[-KEEP:]
+    held = sum(i in after for i in wanted)
+    if len(newest) != 1 or held != KEEP:
+        raise NightLost(
+            f"after a partial backup only {held} of the last {KEEP} successful backups remain"
+        )
+    say(f"Failed night: the last {KEEP} successful backups remain.")
 
 
 def trial(settings):
-    task_id = task(settings, credential(settings))
+    ids = provision(settings)
+    task_id = ids[NAME]
     first = backup(task_id, 1)
-    left_out, chosen = choose(files_in(task_id, first))
+    files = files_in(task_id, first)
+    left_out, chosen = choose(files)
     say(f"Backups 2 to {RUNS} leave out one file of {left_out['size']} bytes, so prune has data to delete.")
     midclt("cloud_backup.update", task_id, {"exclude": [left_out["name"]]})
     try:
@@ -235,15 +371,25 @@ def trial(settings):
         restore(task_id, newest, chosen, settings["restoreDir"])
     finally:
         midclt("cloud_backup.update", task_id, {"exclude": []})
+    say("Five backups: passed.")
+    failed_night(ids[NIGHT_NAME], settings)
 
 
 def main():
     settings = json.load(sys.stdin)
-    secrets.extend([settings["key"], settings["password"]])
+    secrets.extend(settings[k] for k in ("key", "password") if k in settings)
     try:
-        trial(settings)
-    except Failed as error:
+        if settings.get("mode") == "preflight":
+            sync = gaming_pc_sync()
+            credentials, _, ours = trial_objects()
+            say(json.dumps({**sync, "provisioned": bool(credentials or ours)}))
+        else:
+            trial(settings)
+    except NightLost as error:
         say(f"TRIAL FAILED: {error}")
+        return 2
+    except (Failed, OSError) as error:
+        say(f"TRIAL FAILED: {scrub(str(error))}")
         return 1
     return 0
 

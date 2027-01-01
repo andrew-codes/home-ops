@@ -31,8 +31,8 @@ BUCKET = 'smith-simms-family-truenas'
 # The job's entry names these; the launcher hands them over.
 KEY_ID = 'HOME_OPS_KEPT_B2_KEY_ID'
 KEY = 'HOME_OPS_KEPT_B2_KEY'
-# The folders of the five cloud sync tasks.
-FOLDERS = ('backup-home-assistant', 'gaming-pc', 'tank-replicas', 'tm-mba-13', 'tm-mbp-14')
+# The folders of the five cloud sync tasks, and of the counted backup trial.
+FOLDERS = ('backup-home-assistant', 'gaming-pc', 'tank-replicas', 'tm-mba-13', 'tm-mbp-14', 'counted/gaming-pc-trial')
 # The rights the modes need, and the further ones Backblaze's website gives a Read Only key on one bucket. A key with
 # any other right is not used: listAllBucketNames and listKeys reach past the bucket even on such a key.
 NEEDED = {'listBuckets', 'listFiles', 'readFiles'}

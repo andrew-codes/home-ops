@@ -270,16 +270,15 @@ type NasState = {
 }
 
 /**
- * The NAS over SSH with Andrew's key alone, after a signing request made
- * 1Password show its approval prompt. Without a signed request ssh never starts.
- * `read` says which key the credential holds and what each task uploads to;
- * `apply` writes the credential.
+ * Andrew's key alone for the NAS, after a signing request made 1Password show its
+ * approval prompt. Without a signed request ssh never starts. `login` hands `use`
+ * the file that names the key; ssh then needs `env`.
  */
-const nasAccess = async (
-  ports: Ports,
+const nasLogin = async (
+  ports: Pick<Ports, "run">,
   configurationApi: ConfigurationApi<Configuration>,
-  user: string,
-  address: string,
+  target: string,
+  address?: string,
 ) => {
   const host = await savedHost(configurationApi, "truenas", address)
   let publicKey: string
@@ -308,8 +307,27 @@ const nasAccess = async (
       "Nothing changed: the signing request with andrew-mbp/public-key",
       "ssh-keygen",
       ["-Y", "sign", "-n", "home-ops", "-f", file],
-      { input: "truenas:b2-key-switch: log in to the NAS\n", env },
+      { input: `${target}: log in to the NAS\n`, env },
     ),
+  )
+  return { host, socket, env, login }
+}
+
+/**
+ * The NAS over SSH, signed in as nasLogin does. `read` says which key the
+ * credential holds and what each task uploads to; `apply` writes the credential.
+ */
+const nasAccess = async (
+  ports: Ports,
+  configurationApi: ConfigurationApi<Configuration>,
+  user: string,
+  address: string,
+) => {
+  const { host, socket, env, login } = await nasLogin(
+    ports,
+    configurationApi,
+    "truenas:b2-key-switch",
+    address,
   )
   return {
     read: (): Promise<NasState> =>
@@ -947,5 +965,14 @@ const run = async (
 }
 
 export default run
-export { authorize, call, ending, must, parsed, realPorts }
+export {
+  authorize,
+  call,
+  ending,
+  must,
+  nasLogin,
+  parsed,
+  realPorts,
+  sshOptions,
+}
 export type { Account, Key, Ports, Run }

@@ -243,6 +243,12 @@ class ReadTest(unittest.TestCase):
             [REMOVED['fileName'], 'upload', '5', '2026-11-30T09:00:00Z', sha1('notes'), REMOVED['fileId']]])
         self.assertIn('complete: the last part', output)
 
+    def test_lists_the_counted_trials_folder(self):
+        pack = version('counted/gaming-pc-trial/data/ab/pack', 'pack', NIGHT)
+        output, failure = self.run_job(World([pack]), 'list:counted/gaming-pc-trial')
+        self.assertIsNone(failure)
+        self.assertEqual([row[0] for row in self.rows(output)], [pack['fileName']])
+
     def test_compares_a_current_files_download_with_its_listed_sha1(self):
         output, failure = self.run_job(World([CURRENT, OLDER]), 'download:' + CURRENT['fileId'])
         self.assertIsNone(failure)

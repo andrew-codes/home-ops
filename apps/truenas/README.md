@@ -241,7 +241,7 @@ One more unused key, left by a switch run that stopped, is not covered by the li
 
 ### Counted backups (trial)
 
-The 3-day rule keeps about four nightly copies, and fewer after failed nights. TrueNAS 27's restic backup (`cloud_backup`, `keep_last: 4`) counts backups instead. TrueNAS supports it only with Storj, so against Backblaze's S3 API it is tried on the gaming-pc dataset before any other dataset moves to it. Until the trial passes, and for every other dataset, the cloud sync and the 3-day rule are the method.
+The 3-day rule keeps about four nightly copies, and fewer after failed nights. TrueNAS 27's restic backup (`cloud_backup`, `keep_last: 4`) counts backups instead. TrueNAS supports it only with Storj, so against Backblaze's S3 API it is tried on the gaming-pc dataset before any other dataset moves to it. Every cloud sync, gaming-pc's included, stays in place until the datasets move to counted backups, which a passed trial alone does not do.
 
 `truenas:counted-backup-trial` ([`counted-backup-trial.ts`](scripts/counted-backup-trial.ts)) is run by the captain in Terminal on the MacBook Pro, never an agent session. It needs `op` signed in to the 1Password app and, the first time, the references of a key that may create keys:
 
@@ -251,17 +251,23 @@ env -u OP_SERVICE_ACCOUNT_TOKEN OP_VAULT=<vault-name> \
   yarn nx run truenas:counted-backup-trial --output-style=stream
 ```
 
-The first run makes a Backblaze key limited to the bucket and to names under `counted/`, with `deleteFiles`, which prune needs, and a restic password. Both are kept in the 1Password item `truenas-counted-backups`, and later runs use them. Keep the password: the backups cannot be read without it.
+1Password asks for the SSH key `andrew-mbp` at once, and the command signs in to the NAS and reads which bucket the gaming-pc cloud sync uploads to before it makes anything.
 
-On the NAS ([`counted-backup-trial.py`](src/deploy/files/counted-backup-trial.py)) it makes the cloud credential `Backblaze B2 counted backups` and a disabled Cloud Backup task, `Counted backup trial - gaming-pc`, that uploads a ZFS snapshot of the dataset to `counted/gaming-pc-trial`. It then:
+The first run makes a Backblaze key limited to that bucket and to names under `counted/`, with `deleteFiles`, which prune needs, and a restic password. Both are kept in the 1Password item `truenas-counted-backups`, and later runs use them. Keep the password: the backups cannot be read without it. The command uses neither until the item reads back with that key's limits. When 1Password does not confirm the save, it keeps the key, stops, and refuses to make another until the key has been reconciled.
 
-1. takes 5 backups and stops unless the newest 4, and no others, remain after each one;
-2. leaves the largest file it finds out of backups 2 to 5, so that forgetting the first backup gives prune data to delete;
-3. restores the smallest other file to `counted-backup-trial/` beside the health collector (`truenas/health-dir`) and compares its size, and its SHA-256 where the file in the dataset is readable.
+On the NAS ([`counted-backup-trial.py`](src/deploy/files/counted-backup-trial.py)) it makes the cloud credential `Backblaze B2 counted backups` and two disabled Cloud Backup tasks. It changes nothing when a credential, a task or a cloud sync already there uses the credential's name or the `counted/` folder in another way. `Counted backup trial - gaming-pc` uploads a ZFS snapshot of the dataset to `counted/gaming-pc-trial`:
 
-Last, it asks Backblaze whether data packs of the trial folder were deleted by this run. It ends with `TRIAL PASSED`, or `TRIAL FAILED` and the reason. It also prints how long each backup took and how many files restic found unchanged, which says what a nightly run of a large dataset would cost in time.
+1. It takes 5 backups and stops unless the newest 4, and no others, remain after each one.
+2. It leaves the largest file it finds out of backups 2 to 5, so that forgetting the first backup gives prune data to delete.
+3. It restores the smallest other file to `counted-backup-trial/` beside the health collector (`truenas/health-dir`) and stops unless its SHA-256 matches the file in the dataset.
 
-The trial writes no file into the dataset and changes no cloud sync task. The bucket's 3-day rule applies to `counted/` too, and the sync key can hide files there (see [The sync key](#the-sync-key)). The credential, the task, the restored file and the trial folder stay afterwards. No alert watches a Cloud Backup task yet.
+`Counted backup trial - failed attempt` then checks a failed night, on a few small files of its own beside that folder, uploading to `counted/failed-attempt-trial`. After 4 good backups it runs restic with one file it may not read, which leaves a partial backup, then takes one more good one. It stops unless the last 4 good backups remain. TrueNAS forgets with `--keep-last` over every snapshot in the repository, so expect the partial one to take a good one's place.
+
+Last, the command asks Backblaze which data packs of the gaming-pc trial folder this run's prune hid, and prints each with its file ID. A hidden pack is still stored and billed until Backblaze removes it, three days later. To see that they are gone, read `list:counted/gaming-pc-trial` with the [`truenas:b2-read`](#checking-the-backups-without-the-nas-key) job after that and look for those IDs.
+
+It ends with `TRIAL PASSED`, or `TRIAL FAILED` and the reason. It also prints how long each backup took and how many files restic found unchanged, which says what a nightly run of a large dataset would cost in time.
+
+The trial writes no file into the dataset and changes no cloud sync task. The bucket's 3-day rule applies to `counted/` too, and the sync key can hide files there (see [The sync key](#the-sync-key)). The credential, the tasks, the restored file and the trial folders stay afterwards.
 
 ### TODO: values to confirm before the first deploy
 
@@ -296,9 +302,9 @@ The reviewed job `truenas:b2-read` ([`home-ops-b2-read.py`](../../scripts/bin/ho
 | `list:<folder>:<cursor>` | The next part of that list. A long folder is split, and each part's `more:` line gives this input              |
 | `download:<file id>`     | That version downloaded and thrown away, its SHA-1 compared with the listed one and with the current version's |
 
-The folders are `backup-home-assistant`, `gaming-pc`, `tank-replicas`, `tm-mba-13` and `tm-mbp-14`. `sed -n 's/^gz://p' <output> | base64 -d | gunzip` turns a part back into tab-separated lines. A name's versions come newest first. An unfinished upload (`start`) is not a version of the file; the first line of another kind says whether the file is current (`upload`) or hidden (`hide`). A download is at most 1 GB.
+The folders are `backup-home-assistant`, `gaming-pc`, `tank-replicas`, `tm-mba-13`, `tm-mbp-14` and the [counted backup trial](#counted-backups-trial)'s `counted/gaming-pc-trial`. `sed -n 's/^gz://p' <output> | base64 -d | gunzip` turns a part back into tab-separated lines. A name's versions come newest first. An unfinished upload (`start`) is not a version of the file; the first line of another kind says whether the file is current (`upload`) or hidden (`hide`). A download is at most 1 GB.
 
-Before changing how long old versions are kept, take from the job: `rule`; `list:<folder>` for all five folders, following each `more:` line to `complete: the last part`; a `download:` of one current file in each folder; and a `download:` of one older version. Keep the receipts, and see `match: yes` on every download.
+Before changing how long old versions are kept, take from the job: `rule`; `list:<folder>` for all five sync folders, following each `more:` line to `complete: the last part`; a `download:` of one current file in each folder; and a `download:` of one older version. Keep the receipts, and see `match: yes` on every download.
 
 ## Kubernetes volumes
 

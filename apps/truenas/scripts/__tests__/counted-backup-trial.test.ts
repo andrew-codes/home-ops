@@ -5,7 +5,8 @@ jest.mock("@ha/logger", () => ({ logger: { info } }))
 jest.mock("@ha/ansible", () => ({ runPlaybook: jest.fn() }))
 jest.mock("@ha/ssh-public-keys", () => ({
   savedHost: async () => ({ machine: "truenas", address: "192.0.2.5" }),
-  withHostKeyPin: async (_hosts: unknown, use: any) => use({ sshArgs: [] }),
+  withHostKeyPin: async (_hosts: unknown, use: any) =>
+    use({ ownConnectionArgs: ["-o", "ControlPath=none"], sshArgs: [] }),
 }))
 
 import run, { type TrialPorts } from "../counted-backup-trial"
@@ -17,12 +18,18 @@ const bucket = "smith-simms-family-truenas"
 
 const world = () => ({
   item: undefined as any,
+  // What was run and asked for, in order.
   commands: [] as string[],
-  inputs: [] as string[],
+  inputs: [] as any[],
   created: undefined as any,
   deleted: [] as string[],
-  hidden: 0,
-  saveFails: false,
+  leftKeys: [] as { keyName: string }[],
+  hidden: ["ab/old"],
+  save: "ok" as "ok" | "fails" | "reply lost",
+  scope: {} as Record<string, unknown>,
+  signs: true,
+  preflight: 0,
+  provisioned: false,
   nasStatus: 0,
   prunes: true,
 })
@@ -32,7 +39,8 @@ const json = (body: unknown) => new Response(JSON.stringify(body))
 
 const ports = (w: World): TrialPorts => ({
   fetch: async (input: any, init: any) => {
-    const name = String(input).split("/").pop()
+    const name = String(input).split("/").pop()!
+    w.commands.push(name)
     if (name === "b2_authorize_account") {
       const admin = Buffer.from(init.headers.Authorization.slice(6), "base64")
         .toString()
@@ -47,9 +55,17 @@ const ports = (w: World): TrialPorts => ({
             allowed: admin
               ? { capabilities: [], buckets: null, namePrefix: null }
               : {
-                  capabilities: w.created.capabilities,
+                  capabilities: [
+                    "deleteFiles",
+                    "listAllBucketNames",
+                    "listBuckets",
+                    "listFiles",
+                    "readFiles",
+                    "writeFiles",
+                  ],
                   buckets: [{ id: "bucket-id", name: bucket }],
-                  namePrefix: w.created.namePrefix,
+                  namePrefix: "counted/",
+                  ...w.scope,
                 },
           },
         },
@@ -59,8 +75,10 @@ const ports = (w: World): TrialPorts => ({
     if (name === "b2_list_buckets") {
       return json({ buckets: [{ bucketId: "bucket-id" }] })
     }
+    if (name === "b2_list_keys") return json({ keys: w.leftKeys })
     if (name === "b2_create_key") {
       w.created = body
+      w.leftKeys.push({ keyName: body.keyName })
       return json({ applicationKeyId: newId, applicationKey: secrets[1] })
     }
     if (name === "b2_delete_key") {
@@ -68,10 +86,13 @@ const ports = (w: World): TrialPorts => ({
       return json({})
     }
     return json({
-      files: Array.from({ length: w.hidden }, (_, i) => ({
-        fileName: `${body.prefix}ab/pack${i}`,
-        action: "hide",
-      })),
+      files: w.hidden.flatMap((pack) =>
+        ["hide", "upload"].map((action) => ({
+          fileName: `${body.prefix}${pack}`,
+          fileId: `${action}-of-${pack}`,
+          action,
+        })),
+      ),
     })
   },
   run: (command, args, options) => {
@@ -82,6 +103,8 @@ const ports = (w: World): TrialPorts => ({
       stdout: typeof stdout === "string" ? stdout : JSON.stringify(stdout),
       stderr: "",
     })
+    const failed = { status: 1, stdout: "", stderr: "" }
+    if (command === "ssh-keygen") return w.signs ? ok("") : failed
     if (line.startsWith("op item list")) {
       return ok(w.item ? [{ id: "item", title: w.item.title }] : [])
     }
@@ -90,17 +113,26 @@ const ports = (w: World): TrialPorts => ({
       return ok(line.endsWith("/id") ? adminId : secrets[0])
     }
     if (line.includes("op item create")) {
-      if (w.saveFails) return { status: 1, stdout: "", stderr: "" }
-      w.item = JSON.parse(options!.input!)
-      return ok({})
+      if (w.save !== "fails") w.item = JSON.parse(options!.input!)
+      return w.save === "ok" ? ok({}) : failed
     }
-    return { status: 1, stdout: "", stderr: "" }
+    return failed
   },
   nas: (args, input) => {
-    w.commands.push(args.join(" "))
-    w.inputs.push(input)
-    if (w.prunes) w.hidden += 2
-    return w.nasStatus
+    const settings = JSON.parse(input)
+    const preflight = settings.mode === "preflight"
+    w.commands.push(
+      `ssh ${preflight ? "preflight" : "trial"} ${args.join(" ")}`,
+    )
+    if (preflight) {
+      return {
+        status: w.preflight,
+        stdout: JSON.stringify({ bucket, provisioned: w.provisioned }),
+      }
+    }
+    w.inputs.push(settings)
+    if (w.prunes) w.hidden.push(`cd/new${w.inputs.length}`)
+    return { status: w.nasStatus, stdout: "" }
   },
 })
 
@@ -110,6 +142,9 @@ const config = {
 } as any
 
 const trial = (w: World) => run(config, undefined, undefined, ports(w))
+const at = (w: World, start: string) =>
+  w.commands.findIndex((c) => c.startsWith(start))
+const passed = expect.stringMatching(/^TRIAL PASSED/)
 
 beforeEach(() => {
   info.mockClear()
@@ -119,28 +154,36 @@ beforeEach(() => {
 })
 
 describe("nx run truenas:counted-backup-trial", () => {
-  it("makes one limited key and a password, saves them and keeps them out of sight", async () => {
+  it("signs in first, saves one limited key and password, then runs and keeps them out of sight", async () => {
     const w = world()
     await trial(w)
-    await trial(w)
 
+    const order = [
+      "ssh-keygen -Y sign",
+      "ssh preflight",
+      "op read",
+      "b2_create_key",
+      "sh -c cat | op item create",
+      "op item get",
+      "ssh trial",
+    ].map((start) => at(w, start))
+    expect(order).toEqual([...order].sort((a, b) => a - b))
+    expect(order).not.toContain(-1)
+    expect(w.commands[at(w, "ssh preflight")]).toMatch(
+      /ControlPath=none .*IdentitiesOnly=yes .*-i \S+login\.pub admin@192\.0\.2\.5/,
+    )
     expect(w.created).toMatchObject({
       bucketIds: ["bucket-id"],
       namePrefix: "counted/",
-      capabilities: [
-        "deleteFiles",
-        "listAllBucketNames",
-        "listBuckets",
-        "listFiles",
-        "readFiles",
-        "writeFiles",
-      ],
     })
+
+    await trial(w)
+
     // Saved once, and the second run used what the first saved.
     expect(w.commands.filter((c) => c.includes("op item create"))).toHaveLength(
       1,
     )
-    const [first, second] = w.inputs.map((input) => JSON.parse(input))
+    const [first, second] = w.inputs
     expect(second).toEqual(first)
     expect(first).toMatchObject({
       bucket,
@@ -152,22 +195,72 @@ describe("nx run truenas:counted-backup-trial", () => {
     for (const secret of [...secrets, first.password]) {
       expect(shown).not.toContain(secret)
     }
-    expect(info).toHaveBeenCalledWith("TRIAL PASSED")
+    expect(info).toHaveBeenCalledWith(passed)
+    // This run's hidden pack with its stored version, not one hidden before it.
+    expect(info).toHaveBeenCalledWith(
+      expect.stringContaining("cd/new1 upload-of-cd/new1"),
+    )
+    expect(info).not.toHaveBeenCalledWith(expect.stringContaining("ab/old"))
   })
 
-  it("deletes the new key and reaches no NAS when 1Password does not save it", async () => {
-    const w = { ...world(), saveFails: true }
+  it.each([
+    ["does not save the item", "fails" as const],
+    ["saves it and loses the reply", "reply lost" as const],
+  ])(
+    "keeps the new key and runs nothing when 1Password %s",
+    async (_name, save) => {
+      const w = { ...world(), save }
 
-    await expect(trial(w)).rejects.toThrow("did not save")
-    expect(w.deleted).toEqual([newId])
+      await expect(trial(w)).rejects.toThrow(/0021, named .* was kept/)
+      expect(w.deleted).toEqual([])
+      expect(w.inputs).toEqual([])
+    },
+  )
+
+  it("makes no second key while an unsaved one is left", async () => {
+    const w = { ...world(), save: "fails" as "fails" | "ok" }
+    await expect(trial(w)).rejects.toThrow("was kept")
+    w.save = "ok"
+
+    await expect(trial(w)).rejects.toThrow("Reconcile that first")
+    expect(w.commands.filter((c) => c === "b2_create_key")).toHaveLength(1)
+  })
+
+  it("runs nothing with a saved key that has a wider scope", async () => {
+    const w = world()
+    await trial(w)
+    w.scope = { namePrefix: null }
+
+    await expect(trial(w)).rejects.toThrow("not limited as the trial needs")
+    expect(w.inputs).toHaveLength(1)
+  })
+
+  it.each([
+    ["the signing request is refused", { signs: false }, "signing request"],
+    ["the preflight fails", { preflight: 1 }, "preflight on the NAS exited 1"],
+    [
+      "the NAS holds the trial and 1Password does not",
+      { provisioned: true },
+      "has no item",
+    ],
+  ])("creates nothing when %s", async (_name, over, reason) => {
+    const w = { ...world(), ...over }
+
+    await expect(trial(w)).rejects.toThrow(reason)
+    expect(w.commands).not.toContain("b2_create_key")
     expect(w.inputs).toEqual([])
   })
 
   it.each([
     ["the run on the NAS fails", { nasStatus: 1 }, "exited 1"],
     ["prune deletes nothing", { prunes: false }, "no data that prune deleted"],
+    [
+      "only the failed night fails",
+      { nasStatus: 2 },
+      "takes the place of a successful one",
+    ],
   ])("fails when %s", async (_name, over, reason) => {
     await expect(trial({ ...world(), ...over })).rejects.toThrow(reason)
-    expect(info).not.toHaveBeenCalledWith("TRIAL PASSED")
+    expect(info).not.toHaveBeenCalledWith(passed)
   })
 })
