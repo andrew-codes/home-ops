@@ -22,7 +22,7 @@ import {
  * two backup tasks, their credential, its Backblaze key and its two 1Password
  * items. Andrew runs it. It reads each again before it removes it, stops on
  * anything that is not as the trial made it and ends with REMOVED; running it
- * again after a stop finishes the rest. It deletes no stored file, since nothing
+ * again after an interruption finishes the rest. It deletes no stored file, since nothing
  * shows who uploaded one, and no file on the NAS.
  */
 
@@ -43,6 +43,30 @@ const nasTargets = [
   'the credential "Backblaze B2 counted backups"',
 ]
 const keyTarget = `the Backblaze key ${keyName}`
+// Why the NAS part stops, by the word it says. Nothing else it says is printed.
+const nasStops: Record<string, string> = {
+  credential:
+    "a credential with the trial's ID, name or key is not the listed one",
+  destination: "the trial's credential does not point where the trial set it",
+  "task-id":
+    "a backup task with a trial task's ID or name is not the listed one",
+  "task-made": "a trial task is not as the trial made it",
+  "task-running": "a trial task is running",
+  "credential-used": "something else uses the trial's credential",
+  changed: "a cloud sync, backup task or credential changed",
+  "still-listed": "TrueNAS still lists what it was told to delete",
+  left: "TrueNAS still holds a task or the credential of the trial",
+  unexpected: "an unexpected error",
+  ...Object.fromEntries(
+    [
+      "cloudsync.credentials.query",
+      "cloud_backup.query",
+      "cloudsync.query",
+      "cloud_backup.delete",
+      "cloudsync.credentials.delete",
+    ].map((method) => [method, `${method} failed`]),
+  ),
+}
 const vault = "home-ops"
 const adminVault = "Private"
 const adminItem = "backblaze-master-key"
@@ -73,6 +97,34 @@ const ports: RemovePorts = {
     })
     return { status: done.status, stdout: done.stdout ?? "" }
   },
+}
+
+type Reply = {
+  removed: string[]
+  present: string[]
+  still: string[]
+  others: string
+  stopped: string
+}
+
+/** What the NAS part printed, when it is nothing but what it may say. */
+const nasReply = (
+  status: number | null,
+  printed: string,
+): Reply | undefined => {
+  const targets = (list: unknown): boolean =>
+    Array.isArray(list) && list.every((t) => nasTargets.includes(t))
+  try {
+    const said = JSON.parse(printed)
+    const known =
+      targets(said.removed) &&
+      (status === 0
+        ? targets(said.present) && /^[0-9a-f]{64}$/.test(said.others)
+        : targets(said.still) && Object.hasOwn(nasStops, said.stopped))
+    return known ? said : undefined
+  } catch {
+    return undefined
+  }
 }
 
 const differs = (what: string): Error =>
@@ -189,6 +241,10 @@ const run = async (
       return { id: buckets[0].bucketId, rules: JSON.stringify(rules) }
     }
     const before = await readBucket()
+    const region = /^https:\/\/s3\.([a-z0-9-]+)\.backblazeb2\.com$/.exec(
+      admin.s3ApiUrl ?? "",
+    )?.[1]
+    if (!region) throw differs("Backblaze named no S3 address of its own")
 
     /** The trial's key, or nothing once it is deleted. */
     const keys = async (): Promise<any[]> => {
@@ -236,7 +292,8 @@ const run = async (
       'n["__name__"] = "__main__"',
       `exec(${source("counted-backup-trial-remove.py")}, n)`,
     ].join("; ")
-    const nas = (removing: boolean) =>
+    // A removal is handed the digest of everything else that it must still find.
+    const nas = (removing: boolean, others?: string) =>
       login((file) =>
         withHostKeyPin(
           [host],
@@ -255,29 +312,35 @@ const run = async (
                 remove: removing,
                 tasks: taskIds,
                 credential: credentialId,
+                endpoint: admin.s3ApiUrl,
+                region,
+                others,
               }),
               env,
             )
-            let said: any = {}
-            try {
-              said = JSON.parse(done.stdout)
-            } catch {
-              // The status says it failed.
-            }
-            for (const what of said.removed ?? []) {
+            const said = nasReply(done.status, done.stdout)
+            const stopped = (why: string) =>
+              new Error(`Stopped on the NAS (exit ${done.status}): ${why}.`)
+            if (!said) throw stopped("its reply could not be read")
+            for (const what of said.removed) {
               removed(what)
               logger.info(`Removed ${what}.`)
             }
-            if (done.status !== 0 || !said.others) {
-              throw new Error(
-                `Stopped on the NAS (exit ${done.status}): ${said.stopped ?? "no reason given"}.`,
-              )
+            if (done.status !== 0) {
+              for (const what of said.still) state.set(what, "still there")
+              throw stopped(nasStops[said.stopped])
             }
-            return said as { others: string; present: string[] }
+            return said
           },
           { user, skip: true },
         ),
       )
+    /** A run that says it is done must also list nothing of the trial. */
+    const confirmGone = ({ present }: Reply) => {
+      for (const target of present) state.set(target, "still there")
+      if (present.length)
+        throw differs("TrueNAS still lists the trial's things")
+    }
     const first = await nas(false)
     const { others } = first
     for (const target of nasTargets) {
@@ -287,9 +350,7 @@ const run = async (
     for (const target of first.present) {
       state.set(target, "could not be verified")
     }
-    if ((await nas(true)).others !== others) {
-      throw differs("a cloud sync, backup task or credential changed")
-    }
+    confirmGone(await nas(true, others))
 
     // The key goes only once the NAS reads back clean.
     for (const { applicationKeyId } of await keys()) {
@@ -324,10 +385,9 @@ const run = async (
     }
 
     // Read back.
-    if (
-      (await nas(false)).others !== others ||
-      (await readBucket()).rules !== before.rules
-    ) {
+    const last = await nas(false)
+    confirmGone(last)
+    if (last.others !== others || (await readBucket()).rules !== before.rules) {
       throw differs("the cloud syncs or the lifecycle rule changed")
     }
     logger.info(

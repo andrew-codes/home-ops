@@ -1,12 +1,14 @@
 """Removes the counted backup trial's two backup tasks and credential from the NAS.
 
 Run by scripts/counted-backup-trial-remove.ts over SSH, as the admin user, with
-{"keyId", "remove", "tasks", "credential"} as JSON on standard input, the last two
-the IDs the inventory listed. It runs after
+{"keyId", "remove", "tasks", "credential", "endpoint", "region", "others"} as JSON on
+standard input. "tasks" and "credential" are the IDs the inventory listed, and "others"
+the digest of everything else, which a removal must still find. It runs after
 counted-backup-trial-inventory.py in the same program and reads with its helpers.
 Each object is read again before it is removed, and anything that is not as the
-trial made it stops the run. A run after a run that stopped finishes the rest. It
-touches no file, and prints one JSON document and nothing a command on the NAS wrote.
+trial made it stops the run. It counts as removed once TrueNAS no longer lists it.
+A run after an interrupted one finishes the rest. It touches no file, and prints one
+JSON document of fixed words and nothing a command on the NAS wrote.
 """
 
 import hashlib
@@ -15,11 +17,16 @@ STEPS.update({"cloud_backup.delete": 15, "cloudsync.credentials.delete": 16})
 
 
 class Differs(Exception):
-    pass
+    """Its message is a word the command on the computer knows."""
 
 
-def delete(method, found):
+def delete(method, listing, found, label, removed, still):
     output(method, ["midclt", "call", method, json.dumps(found["id"])])
+    # A delete can answer without having deleted.
+    if any(kept["id"] == found["id"] for kept in query(listing)):
+        still.append(label)
+        raise Differs("still-listed")
+    removed.append(label)
 
 
 def observe(settings):
@@ -44,20 +51,25 @@ def observe(settings):
         and key_of(c) == key_id
         for c in ours
     ):
-        raise Differs("a credential with the trial's ID, name or key is not the listed one")
+        raise Differs("credential")
+    if not all(
+        (c["provider"].get("endpoint") or "").rstrip("/") == settings["endpoint"]
+        and c["provider"].get("region") == settings["region"]
+        for c in ours
+    ):
+        raise Differs("destination")
     ids = [c["id"] for c in ours]
     tasks = [t for t in backups if t["description"] in TASKS or t["id"] in listed.values()]
     if not all(listed.get(t["description"]) == t["id"] for t in tasks):
-        raise Differs("a backup task with a trial task's ID or name is not the listed one")
+        raise Differs("task-id")
     for found in tasks:
-        name = found["description"]
         if found["credentials"]["id"] not in ids or not all(task(found)["asMade"].values()):
-            raise Differs(f'the task "{name}" is not as the trial made it')
+            raise Differs("task-made")
         if (found.get("job") or {}).get("state") in ("WAITING", "RUNNING"):
-            raise Differs(f'the task "{name}" is running')
+            raise Differs("task-running")
     rest = [t for t in backups if t not in tasks]
     if any(t["credentials"]["id"] in ids for t in rest + syncs):
-        raise Differs("something else uses the trial's credential")
+        raise Differs("credential-used")
 
     def stable(found):
         kept = {k: v for k, v in found.items() if k not in ("job", "credentials")}
@@ -69,48 +81,52 @@ def observe(settings):
         [c for c in credentials if c["id"] not in ids],
     ]
     others = hashlib.sha256(json.dumps(everything, sort_keys=True).encode()).hexdigest()
+    if settings.get("others") not in (None, others):
+        raise Differs("changed")
     return tasks, ours, others
 
 
+def label(task):
+    return f'the task "{task["description"]}"'
+
+
 def names(tasks, credentials):
-    found = [f'the task "{t["description"]}"' for t in tasks]
-    return found + [f'the credential "{CREDENTIAL}"' for _ in credentials]
+    return [label(t) for t in tasks] + [f'the credential "{CREDENTIAL}"' for _ in credentials]
 
 
-def remove(settings, removed):
+def remove(settings, removed, still):
     for name in TASKS:
         for found in observe(settings)[0]:
             if found["description"] == name:
-                delete("cloud_backup.delete", found)
-                removed.append(f'the task "{name}"')
+                delete("cloud_backup.delete", "cloud_backup.query", found, label(found), removed, still)
     tasks, credentials, _ = observe(settings)
     if tasks:
-        raise Differs("a task of the trial is still there")
+        raise Differs("left")
     for found in credentials:
-        delete("cloudsync.credentials.delete", found)
-        removed.append(f'the credential "{CREDENTIAL}"')
+        method, listing = "cloudsync.credentials.delete", "cloudsync.credentials.query"
+        delete(method, listing, found, f'the credential "{CREDENTIAL}"', removed, still)
 
 
 def main():
     settings = json.load(sys.stdin)
-    removed = []
+    removed, still = [], []
     try:
         tasks, credentials, others = observe(settings)
         if settings["remove"]:
-            remove(settings, removed)
+            remove(settings, removed, still)
             tasks, credentials, others = observe(settings)
             if tasks or credentials:
-                raise Differs("TrueNAS still holds a task or the credential of the trial")
+                raise Differs("left")
         print(json.dumps({"removed": removed, "present": names(tasks, credentials), "others": others}))
         return 0
     except Differs as error:
         stopped = str(error)
     except Failed as error:
-        stopped = next(f"{step} failed" for step, status in STEPS.items() if status == error.status)
+        stopped = next(step for step, status in STEPS.items() if status == error.status)
     except Exception:
         # Its message could quote what it read.
-        stopped = "an unexpected error"
-    print(json.dumps({"removed": removed, "stopped": stopped}))
+        stopped = "unexpected"
+    print(json.dumps({"removed": removed, "still": still, "stopped": stopped}))
     return 1
 
 

@@ -21,6 +21,7 @@ const keyId = "004aaaaaaaaaaaa0000000000"
 const night = "counted/failed-attempt-trial"
 const gaming = "counted/gaming-pc-trial"
 const secrets = ["secret-admin", "secret-key"]
+const s3ApiUrl = "https://s3.us-west-004.backblazeb2.com"
 const [savedItem, requestItem] = ["saved-item-id", "request-item-id"]
 const targets = {
   gaming: 'the task "Counted backup trial - gaming-pc"',
@@ -52,6 +53,11 @@ if method.endswith(".query"):
     sys.exit(0)
 state["writes"].append(method)
 broken = state["breakWrite"] == len(state["writes"])
+if method == state.get("keeps"):
+    # Answers without deleting.
+    save()
+    print("false")
+    sys.exit(0)
 if broken and not state["afterDoing"]:
     save()
     fail()
@@ -99,6 +105,7 @@ const makeNas = () => {
   })
   const state = {
     writes: [] as string[],
+    keeps: "",
     breakWrite: 0,
     afterDoing: false,
     "cloudsync.credentials.query": [
@@ -110,7 +117,12 @@ const makeNas = () => {
       {
         id: 3,
         name: "Backblaze B2 counted backups",
-        provider: { type: "S3", access_key_id: keyId },
+        provider: {
+          type: "S3",
+          access_key_id: keyId,
+          endpoint: s3ApiUrl,
+          region: "us-west-004",
+        },
       },
     ],
     "cloud_backup.query": [
@@ -207,6 +219,7 @@ const world = () => {
               apiInfo: {
                 storageApi: {
                   apiUrl: "https://api004.backblazeb2.com",
+                  s3ApiUrl,
                   allowed: { capabilities: [], buckets: null },
                 },
               },
@@ -391,8 +404,76 @@ describe("removing the counted backup trial's leftovers", () => {
 
     await expect(remove(ports)).rejects.toThrow("changed")
 
+    untouched(w)
+  })
+
+  it.each([
+    ["cloud_backup.delete", targets.gaming],
+    ["cloudsync.credentials.delete", targets.credential],
+  ])(
+    "does not call a thing removed when %s leaves it listed",
+    async (method, target) => {
+      const { w, ports } = world()
+      w.nas.change((s) => (s.keeps = method))
+
+      await expect(remove(ports)).rejects.toThrow("still lists")
+
+      expect(receipt()[target]).toBe("still there")
+      expect(info).not.toHaveBeenCalledWith(`Removed ${target}.`)
+      expect(w.gone).toEqual([])
+    },
+  )
+
+  const others = "0".repeat(64)
+  it.each([
+    ["a removed name of its own", 0, { removed: secrets, present: [], others }],
+    ["a listed name of its own", 0, { removed: [], present: secrets, others }],
+    [
+      "a digest of its own",
+      0,
+      { removed: [], present: [], others: "secret-key" },
+    ],
+    [
+      "a reason of its own",
+      1,
+      { removed: [], still: [], stopped: "secret-key" },
+    ],
+    ["no document", 1, "secret-key"],
+  ])("prints nothing of a NAS reply with %s", async (_what, status, said) => {
+    const { w, ports } = world()
+    ports.nas = () => ({ status, stdout: JSON.stringify(said) })
+
+    const error = await remove(ports).catch((e: Error) => e.message)
+
+    expect(error).toContain("its reply could not be read")
+    for (const secret of secrets) {
+      expect(error + info.mock.calls.join()).not.toContain(secret)
+    }
     expect(w.gone).toEqual([])
   })
+
+  it.each([
+    ["the removal", 2, []],
+    ["the read-back", 3, ["key", requestItem, savedItem]],
+  ])(
+    "stops when %s says it is done and still lists a task",
+    async (_what, at, gone) => {
+      const { w, ports } = world()
+      const real = ports.nas
+      let runs = 0
+      ports.nas = (...args) => {
+        const done = real(...args)
+        if (++runs !== at) return done
+        const said = { ...JSON.parse(done.stdout), present: [targets.gaming] }
+        return { ...done, stdout: JSON.stringify(said) }
+      }
+
+      await expect(remove(ports)).rejects.toThrow("still lists")
+
+      expect(receipt()[targets.gaming]).toBe("still there")
+      expect(w.gone).toEqual(gone)
+    },
+  )
 
   // Bounded check: one difference from what the trial made at a time.
   const differences: [string, (w: any) => void][] = [
@@ -453,6 +534,23 @@ describe("removing the counted backup trial's leftovers", () => {
       (w) =>
         w.nas.change(
           (s: any) => (s["cloud_backup.query"][0].description = "renamed"),
+        ),
+    ],
+    [
+      "the credential's endpoint",
+      (w) =>
+        w.nas.change(
+          (s: any) =>
+            (s["cloudsync.credentials.query"][1].provider.endpoint =
+              "https://s3.eu-central-003.backblazeb2.com"),
+        ),
+    ],
+    [
+      "the credential's region",
+      (w) =>
+        w.nas.change(
+          (s: any) =>
+            (s["cloudsync.credentials.query"][1].provider.region = "x"),
         ),
     ],
     [
