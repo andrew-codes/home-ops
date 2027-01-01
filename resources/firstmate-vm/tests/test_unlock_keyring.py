@@ -65,6 +65,7 @@ class UnlockKeyringTests(unittest.TestCase):
             "--volume", f"{FIXTURES / 'unlock-scenario.py'}:/scenario.py:ro",
             "--volume", f"{FIXTURES / 'make-keyring.py'}:/make-keyring.py:ro",
             "--volume", f"{FIXTURES / 'late-keyring.py'}:/late-keyring.py:ro",
+            "--volume", f"{APP.parents[1] / 'scripts' / 'tests' / 'wait-for-sshd.py'}:/wait-for-sshd.py:ro",
             IMAGE, "python3", "/scenario.py", cls.options or phone_key_options(),
         ]
         try:

@@ -125,8 +125,23 @@ check "test jobs and test steps do not forgive failures" "0" \
   '[.jobs | to_entries[] | select(.key != "verify") | (.value | select(has("continue-on-error"))), (.value.steps[] | select((.name // "") | test("^Run .* tests$")) | select(has("continue-on-error")))] | length' tests_json
 check "all eight Node jobs use the shared test setup" "8" \
   '[.jobs[].steps[] | select(.uses == "./.github/actions/test-node-setup")] | length' tests_json
-check "the shared test setup enables the Docker cache, Node and Yarn" "./.github/actions/docker-hub-cache actions/setup-node@v4 corepack enable corepack install || { sleep 15; corepack install; } yarn" \
-  '[(.runs.steps[] | select(.name == "Use the Docker Hub cache") | .uses), (.runs.steps[] | select(.name == "Use Node.js") | .uses), (.runs.steps[] | select(.name == "Use Yarn") | .run | split("\n") | map(select(. != "" and (startswith("#") | not))) | join(" ")), (.runs.steps[] | select(.name == "Install deps") | .run)] | join(" ")' setup_json
+check "the shared test setup enables the Docker cache, Node and Yarn" "./.github/actions/docker-hub-cache actions/setup-node@v4 scripts/bin/use-yarn.sh yarn" \
+  '[(.runs.steps[] | select(.name == "Use the Docker Hub cache") | .uses), (.runs.steps[] | select(.name == "Use Node.js") | .uses), (.runs.steps[] | select(.name == "Use Yarn") | .run), (.runs.steps[] | select(.name == "Install deps") | .run)] | join(" ")' setup_json
+# Use Yarn, with a stand-in corepack whose first $1 downloads fail, and a sleep that does not wait.
+stubs="$(mktemp -d "$TMPDIR/tmp.XXXXXXXX")"
+printf '%s\n' '#!/bin/sh' 'echo "$1" >>"$CALLS"' \
+  '[ "$1" != install ] || [ "$(grep -c install "$CALLS")" -gt "$FAILS" ]' >"$stubs/corepack"
+printf '%s\n' '#!/bin/sh' >"$stubs/sleep"
+chmod +x "$stubs/corepack" "$stubs/sleep"
+use_yarn() { # failing downloads: prints the exit status and what corepack was asked
+  : >"$stubs/calls"
+  PATH="$stubs:$PATH" CALLS="$stubs/calls" FAILS="$1" "$TESTS_DIR/../bin/use-yarn.sh"
+  echo "$? $(paste -sd' ' "$stubs/calls")"
+}
+yarn_json="$(jq -n --arg one "$(use_yarn 1)" --arg two "$(use_yarn 2)" '{$one, $two}')"
+check "Yarn's download is tried once more after a failure" "0 enable install install" '.one' yarn_json
+check "a second failed download fails the step" "1 enable install install" '.two' yarn_json
+
 check "the test jobs run on hosted runners" "0" \
   '[.jobs | to_entries[] | select(.value."runs-on" != "ubuntu-latest")] | length' tests_json
 

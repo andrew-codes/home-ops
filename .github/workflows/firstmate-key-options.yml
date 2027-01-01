@@ -13,11 +13,6 @@ on:
 permissions:
   contents: read
 
-env:
-  # A fetch under 1 kB/s for two minutes is ended, and actions/checkout then tries again.
-  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
-  GIT_HTTP_LOW_SPEED_TIME: "120"
-
 jobs:
   options:
     strategy:
@@ -28,6 +23,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        # A fetch under 1 kB/s for two minutes is ended, and the action tries again.
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           sparse-checkout: |
             scripts

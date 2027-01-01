@@ -2,11 +2,6 @@ name: "Publish all"
 
 on: workflow_dispatch
 
-env:
-  # A fetch under 1 kB/s for two minutes is ended, and actions/checkout then tries again.
-  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
-  GIT_HTTP_LOW_SPEED_TIME: "120"
-
 jobs:
   test:
     uses: ./.github/workflows/tests.yml
@@ -28,6 +23,11 @@ jobs:
       queue: max
     steps:
       - uses: actions/checkout@v4
+        # A fetch under 1 kB/s for two minutes is ended, and the action tries again.
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           fetch-depth: 0
       - name: Extract node version from package.json
@@ -40,10 +40,7 @@ jobs:
         with:
           node-version: "${{ steps.node_version.outputs.value }}"
       - name: Use Yarn
-        run: |
-          corepack enable
-          # Yarn itself is downloaded here. One more try after a failed download.
-          corepack install || { sleep 15; corepack install; }
+        run: scripts/bin/use-yarn.sh
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
       - name: Set up Docker Buildx

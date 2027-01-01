@@ -79,8 +79,8 @@ no_leak "success"
 check "quiet: only the child's own output" "$([ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 3 ] && echo 0 || echo 1)" "$OUT"
 
 echo "--- account id sources"
-run CF_ACCOUNT_ID="env-account-id" "$SCRIPT" child
-check "CF_ACCOUNT_ID from the environment wins" "$(grep -q 'child: account wrong' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
+run CF_ACCOUNT_ID="env-account-id" EXPECT_ACCOUNT="env-account-id" "$SCRIPT" child
+check "CF_ACCOUNT_ID from the environment wins" "$(grep -q 'child: account ok' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
 run EXPECT_ACCOUNT="$OTHER_ACCOUNT" STREAM_ACCOUNT_ID_OP_REF="op://other/item/acct" "$SCRIPT" child
 check "STREAM_ACCOUNT_ID_OP_REF overrides the default reference" "$(grep -q 'child: account ok' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
 run STREAM_ACCOUNT_ID_OP_REF="op://home-ops/cloudflare/missing-field" "$SCRIPT" child

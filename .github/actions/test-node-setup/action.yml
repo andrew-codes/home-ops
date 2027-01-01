@@ -17,10 +17,7 @@ runs:
         node-version: "${{ steps.node_version.outputs.value }}"
     - name: Use Yarn
       shell: bash
-      run: |
-        corepack enable
-        # Yarn itself is downloaded here. One more try after a failed download.
-        corepack install || { sleep 15; corepack install; }
+      run: scripts/bin/use-yarn.sh
     - name: Install deps
       shell: bash
       # Fails when .yarn/cache does not match yarn.lock and .yarnrc.yml. By default Yarn repairs the cache in

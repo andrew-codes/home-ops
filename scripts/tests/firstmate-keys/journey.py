@@ -135,7 +135,7 @@ def start_sshd(host):
         config += 'Port 22\nPort 2222\n'
     config += f"PasswordAuthentication {'yes' if host == 'pbs' else 'no'}\nKbdInteractiveAuthentication no\n"
     if host in WINDOWS:
-        config += 'SetEnv ProgramData=/programdata PUBLIC=/users/Public\n'
+        config += 'SetEnv ProgramData=/programdata PUBLIC=/users/Public DOTNET_MultiCoreJitMinNumCpus=7fffffff\n'
     if host == 'truenas':
         # The account the Mac signs in to as a jump host only forwards, and to one destination on each port.
         config += ''.join(f'Match User relay LocalPort {port}\n    MaxSessions 0\n    PermitOpen {destination}\n'
@@ -600,9 +600,9 @@ def failed_read():
 def rebuild_pihole():
     """A new host key, as a rebuild of the container makes, and no key for firstmate. Returns the host key."""
     sh('pihole2', "kill \"$(cat /run/sshd.pid)\"; rm /etc/ssh/ssh_host_ed25519_key*; "
-                  "ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key; sleep 1; /usr/sbin/sshd && "
-                  f"{WAIT_FOR_SSHD}; "
-                  f"sed -i '/home-ops-firstmate:pihole2$/d' '{ACCOUNTS['pihole2'][0][1]}'")
+                  "ssh-keygen -q -t ed25519 -N '' -f /etc/ssh/ssh_host_ed25519_key; sleep 1")
+    run_sshd('pihole2')
+    sh('pihole2', f"sed -i '/home-ops-firstmate:pihole2$/d' '{ACCOUNTS['pihole2'][0][1]}'")
     return public_key('pihole2', HOST_KEY)
 
 

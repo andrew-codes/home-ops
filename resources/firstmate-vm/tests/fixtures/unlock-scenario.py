@@ -119,17 +119,7 @@ subprocess.run(["passwd", "--delete", "tester"], check=True, capture_output=True
 os.makedirs("/run/sshd", exist_ok=True)
 subprocess.run(["ssh-keygen", "-A"], check=True, capture_output=True)
 subprocess.run(["/usr/sbin/sshd", "-E", "/var/log/sshd.log"], check=True)
-# sshd returns before it listens.
-for _ in range(300):
-    try:
-        with socket.create_connection(("127.0.0.1", 22), timeout=5) as server:
-            if server.recv(4) == b"SSH-":
-                break
-    except OSError:
-        pass
-    time.sleep(0.1)
-else:
-    sys.exit("sshd does not answer")
+subprocess.run(["python3", "/wait-for-sshd.py", "127.0.0.1"], check=True)
 
 COMMON = ["-i", "/root/phone", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
           "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR"]

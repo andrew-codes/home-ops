@@ -106,7 +106,8 @@
         "default",
         "^default",
         "{workspaceRoot}/resources/k8s/src/deployment/tasks/kernel-limits.yml",
-        "{workspaceRoot}/packages/terraform/test-certificate.sh"
+        "{workspaceRoot}/packages/terraform/test-certificate.sh",
+        "{workspaceRoot}/scripts/tests/wait-for-sshd.py"
       ],
       "outputs": ["{projectRoot}/.test-runs/unit"],
       "options": {

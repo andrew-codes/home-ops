@@ -8,11 +8,6 @@ on:
   workflow_call:
   workflow_dispatch:
 
-env:
-  # A fetch under 1 kB/s for two minutes is ended, and actions/checkout then tries again.
-  GIT_HTTP_LOW_SPEED_LIMIT: "1000"
-  GIT_HTTP_LOW_SPEED_TIME: "120"
-
 jobs:
   test:
     if: github.event_name == 'workflow_dispatch'
@@ -45,6 +40,11 @@ jobs:
       ARTIFACT: ghcr.io/andrew-codes/home-ops-flux
     steps:
       - uses: actions/checkout@v4
+        # A fetch under 1 kB/s for two minutes is ended, and the action tries again.
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           # Not main: another merge can land while the tests run.
           ref: ${{ github.sha }}

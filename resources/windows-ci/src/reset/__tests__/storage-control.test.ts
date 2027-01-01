@@ -75,8 +75,13 @@ afterAll(cleanUp)
     const inside = (script: string) =>
       made("docker", ["exec", "--interactive", container, "sh", "-s"], script)
     // `docker run --detach` returns before sshd listens.
-    inside(
-      `for i in $(seq 100); do python3 -c 'import socket; socket.create_connection(("127.0.0.1",22),1)' && exit 0; sleep 0.1; done; exit 1`,
+    made(
+      "docker",
+      ["exec", "--interactive", container, "python3", "-", "127.0.0.1"],
+      fs.readFileSync(
+        path.join(__dirname, "../../../../../scripts/tests/wait-for-sshd.py"),
+        "utf8",
+      ),
     )
     const address = made("docker", [
       "inspect",

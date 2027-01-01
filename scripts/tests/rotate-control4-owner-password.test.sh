@@ -212,7 +212,7 @@ changed_owner() { [ "$(owner_line HEAD~1)" != "$(owner_line HEAD)" ]; }
 same_lease() { [ "$(lease_line HEAD~1)" = "$(lease_line HEAD)" ]; }
 same_other_lines() { [ "$(other_lines HEAD~1)" = "$(other_lines HEAD)" ]; }
 new_password_shape() {
-  [ "$1" != "$2" ] && grep -qE '^[0-9a-f]{40}$' <<<"$1"
+  [ "$1" != "$2" ] && [[ $1 =~ ^[0-9a-f]{40}$ ]]
 }
 
 # 1. A scratch clone with the working copy's scripts, the install and a throwaway
