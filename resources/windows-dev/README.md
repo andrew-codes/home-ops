@@ -106,12 +106,14 @@ running maximum rather than increasing it to the un-applied 48 GiB declaration f
 
 ### Room on `pve-next`
 
-`pve-next` has 123.5 GiB and 8 GiB of swap. The measurements below are from Grafana on Dec 20 to Dec 30,
-while windows-dev ran with 32 GiB and 16 cores. The host used 98.8 GiB most of the time and 107.6 GiB at its busiest. Its memory target was 80% for the earlier measurements; the target was changed to 85% on Dec 30.
+`pve-next` has 123.5 GiB and 8 GiB of swap. The earlier measurements below are from Grafana on Dec 20 to Dec 30,
+while windows-dev ran with 32 GiB and 16 cores. In that period the host used 98.8 GiB most of the time and 107.6 GiB at its busiest. Its memory target was 80% for the earlier measurements; the target was changed to 85% on Dec 30.
 
 The limit acts at 85%. From the afternoon of Dec 30 to the morning of Jan 1, used memory was above 85% in 823
-ten-second readings (137 minutes in total) and peaked at 89.9%. After 734 of them Proxmox took memory back, after the
-others it changed nothing, and it never gave memory out above 85%. At the peak, 12.5 GiB remained available.
+ten-second readings (137 minutes in total) and peaked at 89.9%. Between two readings, the combined balloon allocation
+of firstmate and windows-dev fell by more than 0.02 GiB in 734 of the 822 readings that have a following reading,
+stayed within 0.02 GiB in 88, and rose in none. The last reading has no following reading to compare. At the peak,
+12.5 GiB remained available.
 
 In the day after the 32 GiB floor was applied (Dec 31 to Jan 1), windows-dev kept all 32 GiB in every reading. The
 host used 80% to 88.5% of its memory, always had at least 14.2 GiB available, and its swap use stayed at 156 MiB.
