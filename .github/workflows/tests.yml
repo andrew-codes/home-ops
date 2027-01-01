@@ -11,8 +11,8 @@ on:
         default: ""
 
 env:
-  # Every PowerShell of an account reads and writes one startup profile. Two at once can damage it, and
-  # each later one then crashes ("The given assembly name was invalid"). No computer has the
+  # Every PowerShell of an account reads and writes one startup profile. Ones started together can damage
+  # it, and later starts can then crash ("The given assembly name was invalid"). No computer has the
   # processors asked for here (hexadecimal), so .NET reads and writes no profile.
   DOTNET_MultiCoreJitMinNumCpus: "7fffffff"
 
