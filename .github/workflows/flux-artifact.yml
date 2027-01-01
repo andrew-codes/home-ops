@@ -1,7 +1,7 @@
 name: "Publish Flux artifact"
 
 # Publishes the cluster config as an OCI artifact that Flux pulls instead of
-# cloning the repo. A commit is published only after its own tests pass: the main
+# cloning the repo. A commit is published only after its files pass tests: the main
 # build (commit-main.yml) calls this once they have, and a manual run tests first.
 
 on:
@@ -20,7 +20,7 @@ jobs:
     name: Push cluster config to ghcr.io
     needs:
       - test
-    # A push gets here only through the main build, which has tested the commit,
+    # A push gets here only through the main build, after the files passed tests,
     # so the job above is skipped. !cancelled() lets this job run after a skipped one.
     if: >-
       !cancelled() && github.ref == 'refs/heads/main' &&

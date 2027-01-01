@@ -16,24 +16,17 @@ jobs:
       actions: read
     outputs:
       skip: ${{ steps.decide.outputs.skip }}
+      run_id: ${{ steps.decide.outputs.run_id }}
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 2
           ref: ${{ github.sha }}
       - name: Check the merge, checks and coverage
         id: decide
         run: python3 scripts/bin/publish-tested.py
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: Keep the tested coverage for this run
-        if: steps.decide.outputs.skip == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: tested-coverage
-          path: ${{ runner.temp }}/verified-coverage/reports
-          if-no-files-found: error
-
   test:
     needs: decide
     if: needs.decide.outputs.skip != 'true'
@@ -64,32 +57,29 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.sha }}
       - uses: actions/download-artifact@v4
         with:
-          name: tested-coverage
+          pattern: coverage-part-*
           path: tested-coverage
-      - name: List the tested reports
-        id: reports
-        run: |
-          files="$(find tested-coverage -type f -name '*.info' -print | LC_ALL=C sort | paste -sd, -)"
-          [ -n "$files" ]
-          echo "files=$files" >> "$GITHUB_OUTPUT"
+          run-id: ${{ needs.decide.outputs.run_id }}
+          github-token: ${{ github.token }}
       - name: Upload the tested reports for this merge
         uses: codecov/codecov-action@v5
         continue-on-error: true
         with:
-          files: ${{ steps.reports.outputs.files }}
-          disable_search: true
+          directory: tested-coverage
           override_commit: ${{ github.sha }}
           fail_ci_if_error: true
           token: ${{ secrets.CODE_COV_TOKEN }}
 
   flux_artifact:
     name: Publish Flux artifact
+    if: ${{ !cancelled() && needs.gate.result == 'success' }}
     needs:
       - gate
     # A called workflow gets no more than its caller grants.
@@ -100,6 +90,7 @@ jobs:
 
   publish:
     name: Package and publish affected apps
+    if: ${{ !cancelled() && needs.gate.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

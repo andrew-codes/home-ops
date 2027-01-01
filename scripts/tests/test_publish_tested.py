@@ -57,7 +57,7 @@ class Decision(unittest.TestCase):
                                 if present:
                                     part_dir = coverage / f"coverage-part-{part}"
                                     part_dir.mkdir(parents=True, exist_ok=True)
-                                    (part_dir / "coverage-tree.txt").write_text("tree\n")
+                                    (part_dir / "tested-tree.txt").write_text("tree\n")
                                     (part_dir / "lcov.info").write_text("SF:example.ts\nend_of_record\n")
                             output = ""
                         else:
@@ -68,7 +68,7 @@ class Decision(unittest.TestCase):
                         actual = publish_tested.decide("head", "owner/repo", coverage)
                     expected = (merge and same_tree and tests == "success" and package == "success" and
                                 read == "success" and tests_app and package_app and report_1 and report_2)
-                    self.assertEqual(actual, expected)
+                    self.assertEqual(actual, "42" if expected else None)
                     cases += 1
             self.assertEqual(cases, 12288)
             print(f"decision: all {cases} input combinations checked")
@@ -78,7 +78,7 @@ class Decision(unittest.TestCase):
             with self.subTest(answer=answer), mock.patch.object(publish_tested, "git_output") as git:
                 git.side_effect = ["head first second", "tree", "tree"]
                 with mock.patch.object(publish_tested, "gh_output", return_value=answer):
-                    self.assertFalse(publish_tested.decide("head", "owner/repo", pathlib.Path("unused")))
+                    self.assertIsNone(publish_tested.decide("head", "owner/repo", pathlib.Path("unused")))
 
     def test_ambiguous_checks_or_different_runs_do_not_skip(self):
         def check(name, run):
@@ -91,7 +91,7 @@ class Decision(unittest.TestCase):
             with self.subTest(checks=checks), mock.patch.object(publish_tested, "git_output") as git:
                 git.side_effect = ["head first second", "tree", "tree"]
                 with mock.patch.object(publish_tested, "gh_output", return_value=json.dumps([{"check_runs": checks}])) as gh:
-                    self.assertFalse(publish_tested.decide("head", "owner/repo", pathlib.Path("unused")))
+                    self.assertIsNone(publish_tested.decide("head", "owner/repo", pathlib.Path("unused")))
                     self.assertEqual(gh.call_count, 1)
 
     def test_real_git_and_cli_with_a_stand_in_github(self):
@@ -119,7 +119,7 @@ elif sys.argv[1:3] == ["run", "download"]:
         dest = root / f"coverage-part-{part}"
         dest.mkdir(parents=True)
         if part != 2 or os.environ.get("REPORT_STATE") != "missing-tree":
-            (dest / "coverage-tree.txt").write_text(os.environ.get("TESTED_TREE", ""))
+            (dest / "tested-tree.txt").write_text(os.environ.get("TESTED_TREE", ""))
         if part != 2 or os.environ.get("REPORT_STATE") != "missing-report":
             (dest / "lcov.info").write_text("" if os.environ.get("REPORT_STATE") == "empty-report" else "SF:example.ts\\nend_of_record\\n")
 else:
@@ -155,20 +155,21 @@ else:
             git("merge", "-q", "--no-ff", parent, "-m", "different tree")
             different = git("rev-parse", "HEAD")
 
-            def run(commit, tested_tree=tree, read_fail=False, report_state=""):
+            def run(commit, tested_tree=tree, read_fail=False, report_state="", cwd=repo):
                 output = root / "output"
                 output.unlink(missing_ok=True)
-                result = subprocess.run([sys.executable, str(SCRIPT)], cwd=repo, capture_output=True, text=True,
+                result = subprocess.run([sys.executable, str(SCRIPT)], cwd=cwd, capture_output=True, text=True,
                                         env={**env, "GITHUB_SHA": commit, "GITHUB_OUTPUT": str(output),
                                              "TESTED_TREE": tested_tree, "READ_FAIL": "1" if read_fail else "",
                                              "REPORT_STATE": report_state})
                 self.assertEqual(result.returncode, 0, result.stderr)
                 return output.read_text().strip()
 
-            self.assertEqual(run(matching), "skip=true")
-            saved = sorted((root / "verified-coverage/reports").glob("*.info"))
-            self.assertEqual(len(saved), 2)
-            self.assertTrue(all(path.read_text() == "SF:example.ts\nend_of_record\n" for path in saved))
+            self.assertEqual(run(matching), "skip=true\nrun_id=42")
+            shallow = root / "shallow"
+            subprocess.run(["git", "clone", "-q", "--depth", "2", "--branch", "main", repo.as_uri(), str(shallow)],
+                           env=env, check=True, capture_output=True, text=True)
+            self.assertEqual(run(matching, cwd=shallow), "skip=true\nrun_id=42")
             self.assertEqual(run(base), "skip=false")
             self.assertEqual(run("not-a-commit"), "skip=false")
             self.assertEqual(run(different), "skip=false")

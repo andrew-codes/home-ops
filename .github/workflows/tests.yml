@@ -261,14 +261,14 @@ jobs:
           CODECOV_TOKEN: ${{ secrets.CODE_COV_TOKEN }}
       - name: Record the tested coverage tree
         if: success() && github.event_name == 'pull_request'
-        run: git rev-parse 'HEAD^{tree}' > coverage-tree.txt
+        run: git rev-parse 'HEAD^{tree}' > tested-tree.txt
       - name: Keep the tested coverage
         if: success() && github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: coverage-part-1
           path: |
-            coverage-tree.txt
+            tested-tree.txt
             **/.test-runs/unit/lcov.info
           include-hidden-files: true
           if-no-files-found: error
@@ -318,14 +318,14 @@ jobs:
           CODECOV_TOKEN: ${{ secrets.CODE_COV_TOKEN }}
       - name: Record the tested coverage tree
         if: success() && github.event_name == 'pull_request'
-        run: git rev-parse 'HEAD^{tree}' > coverage-tree.txt
+        run: git rev-parse 'HEAD^{tree}' > tested-tree.txt
       - name: Keep the tested coverage
         if: success() && github.event_name == 'pull_request'
         uses: actions/upload-artifact@v4
         with:
           name: coverage-part-2
           path: |
-            coverage-tree.txt
+            tested-tree.txt
             **/.test-runs/unit/lcov.info
           include-hidden-files: true
           if-no-files-found: error

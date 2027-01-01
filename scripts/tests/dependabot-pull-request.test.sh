@@ -13,6 +13,7 @@ WORKFLOWS="$TESTS_DIR/../../.github/workflows"
 WORKFLOW="${1:-$WORKFLOWS/pull-request-master.yml}"
 TESTS_WORKFLOW="${2:-$WORKFLOWS/tests.yml}"
 NODE_SETUP="${3:-$WORKFLOWS/../actions/test-node-setup/action.yml}"
+MAIN_WORKFLOW="${4:-$WORKFLOWS/commit-main.yml}"
 . "$TESTS_DIR/../../packages/test-leftovers/leftovers.sh"
 # Pinned as in apps/alerting/scripts/test-rules.sh, so a developer machine and CI parse alike.
 yq_image="mikefarah/yq:4.54.3"
@@ -26,7 +27,7 @@ read_yaml() { # file
 json="$(read_yaml "$WORKFLOW")" || exit 1
 tests_json="$(read_yaml "$TESTS_WORKFLOW")" || exit 1
 setup_json="$(read_yaml "$NODE_SETUP")" || exit 1
-main_json="$(read_yaml "$WORKFLOWS/commit-main.yml")" || exit 1
+main_json="$(read_yaml "$MAIN_WORKFLOW")" || exit 1
 all_json="$(read_yaml "$WORKFLOWS/deploy-all.yml")" || exit 1
 
 failures=0
@@ -52,10 +53,9 @@ check "main runs its tests through tests.yml" "./.github/workflows/tests.yml" \
   '.jobs.test.uses // "missing"' main_json
 check "deploy-all runs its tests through tests.yml" "./.github/workflows/tests.yml" \
   '.jobs.test.uses // "missing"' all_json
-# `needs` alone still lets a job run after a failed gate when it has an `if` like always(), so
-# publishing must have no condition of its own: the default is success().
-check "main publishes only after its test gate succeeded" "gate none" \
-  '[(.jobs.publish.needs | if type == "array" then join(" ") else . end), (.jobs.publish | if has("if") then "if" else "none" end)] | join(" ")' main_json
+# The explicit condition lets publishing run after a reused test was skipped, but only if the gate passed.
+check "main publishes only after its test gate succeeded" "gate \${{ !cancelled() && needs.gate.result == 'success' }}" \
+  '[(.jobs.publish.needs | if type == "array" then join(" ") else . end), .jobs.publish.if] | join(" ")' main_json
 check "deploy-all publishes only after its tests job succeeded" "test none" \
   '[(.jobs.deploy.needs | if type == "array" then join(" ") else . end), (.jobs.deploy | if has("if") then "if" else "none" end)] | join(" ")' all_json
 
@@ -167,12 +167,12 @@ check "Coverage runs after failed tests, except for dependabot[bot]" \
   '[.jobs.other_1.steps[], .jobs.other_2.steps[] | select(.name == "Coverage") | .if] | join(",")' tests_json
 check "both successful PR test parts keep their own tree and coverage" "true" \
   '[range(1;3) as $n | .jobs["other_" + ($n|tostring)].steps as $s |
-    ($s | any(.name == "Record the tested coverage tree" and .if == "success() && github.event_name == '\''pull_request'\''" and .run == "git rev-parse '\''HEAD^{tree}'\'' > coverage-tree.txt")) and
+    ($s | any(.name == "Record the tested coverage tree" and .if == "success() && github.event_name == '\''pull_request'\''" and .run == "git rev-parse '\''HEAD^{tree}'\'' > tested-tree.txt")) and
     ($s | any(.name == "Keep the tested coverage" and .if == "success() && github.event_name == '\''pull_request'\''" and .uses == "actions/upload-artifact@v4" and .with.name == ("coverage-part-" + ($n|tostring)) and .with."include-hidden-files" == true and .with.overwrite == true and (.with.path | contains("**/.test-runs/unit/lcov.info"))))] | all' tests_json
 check "main uploads the kept reports under the merge SHA" "true" \
-  '.jobs.coverage | (.needs == "decide") and (.if == "needs.decide.outputs.skip == '\''true'\''") and
-    (any(.steps[]; .uses == "actions/download-artifact@v4" and .with.name == "tested-coverage")) and
-    (any(.steps[]; .uses == "codecov/codecov-action@v5" and ."continue-on-error" == true and .with.override_commit == "${{ github.sha }}" and .with.files == "${{ steps.reports.outputs.files }}" and .with.disable_search == true and .with."fail_ci_if_error" == true))' main_json
+  '.jobs.coverage | (.needs == "decide") and (.if == "needs.decide.outputs.skip == '\''true'\''") and .permissions.actions == "read" and
+    (any(.steps[]; .uses == "actions/download-artifact@v4" and .with.pattern == "coverage-part-*" and .with."run-id" == "${{ needs.decide.outputs.run_id }}" and .with."github-token" == "${{ github.token }}")) and
+    (any(.steps[]; .uses == "codecov/codecov-action@v5" and ."continue-on-error" == true and .with.override_commit == "${{ github.sha }}" and .with.directory == "tested-coverage" and .with."fail_ci_if_error" == true))' main_json
 
 check "a Codecov error does not fail a test job" "true,true" \
   '[.jobs.other_1.steps[], .jobs.other_2.steps[] | select(.name == "Coverage") | ."continue-on-error"] | join(",")' tests_json
