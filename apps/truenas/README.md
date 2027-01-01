@@ -243,30 +243,7 @@ One more unused key, left by a switch run that stopped, is not covered by the li
 
 TrueNAS's restic backup (`cloud_backup`, `keep_last`) was tried against Backblaze on 1 January 2027. It counts a partial backup like a complete one, so after one partial backup only 3 of the last 4 complete backups stayed. The [3-day limit](#bucket-lifecycle-how-many-versions-are-kept) stays the method.
 
-The trial's access is still there: its tasks, credential, key and 1Password items. Its stored files and the fixture folder stay. First `truenas:counted-backup-trial-inventory` ([`counted-backup-trial-inventory.ts`](scripts/counted-backup-trial-inventory.ts)) lists what is there and what ties each thing to the trial. It only reads. From 1Password it reads the account, the `home-ops` and `Private` vaults, the list of items in `home-ops`, the trial's item and `backblaze-master-key`; from Backblaze the bucket's rules, every application key of the account and the `counted/` file versions; on the NAS every cloud sync, backup task and credential, the trial's cron job and the fixture folder. It opens the trial's restic repository only with the trial's own key and only when it is listed as at most 200 files and 10 MB. It then runs at most 13 restic commands, each of which may download the repository again, so at most about 130 MB while nothing else writes there. It prints IDs, times, numbers and yes or no answers about the trial's things, and no secret. It prints one line a section between a first and a last line. Each file version of the failed night under a restic name is a row, packed with brotli and base64; a current one the opened repository names is marked as a name match, which does not show who wrote it. No other file name is printed. What was not read or not shown says `unproven`. It is run by the captain in Terminal on the MacBook Pro, never an agent session, with `op` signed in to the 1Password app:
-
-```bash
-env -u OP_SERVICE_ACCOUNT_TOKEN OP_VAULT=home-ops \
-  yarn nx run truenas:counted-backup-trial-inventory --output-style=stream
-```
-
-It ends with `NOTHING WAS CHANGED`, or stops with the reason.
-
-Then `truenas:counted-backup-trial-remove` ([`counted-backup-trial-remove.ts`](scripts/counted-backup-trial-remove.ts)) removes, in this order:
-
-1. The two disabled trial tasks and their credential, which holds the trial's key.
-2. The trial's Backblaze key, deleted with `backblaze-master-key` once the NAS reads back without them.
-3. The two 1Password items, which are archived.
-
-It reads each of these again before it removes it, and stops on anything that is not as the trial made it, including where the trial's credential points. A NAS object counts as removed once TrueNAS no longer lists it. It removes only the objects with the IDs and key ending that the inventory listed, and finds each by ID too, so a renamed one stops the run instead of counting as gone. It deletes no stored file: a listed name does not show who uploaded a version. The fixture folder in the pool's root stays too, since only root can remove it. It ends, or stops with the reason, with a line for each of these things: `removed by this run`, `was already absent`, `still there` or `could not be verified`, and what stays. A run that gets through says that the lifecycle rule and the cloud syncs are unchanged, and ends with `REMOVED`. After an interruption that changed nothing else, such as a lost connection, running it again finishes the rest. A stop because something differs stays until that is looked into. From 1Password it reads the item list of the `home-ops` vault, the trial's item, `backblaze-master-key` in `Private`, and the NAS login's `truenas/username`, `truenas/ip`, `truenas/ssh-host-key` (or, when that one is missing, `truenas-firstmate-ssh/host-key`) and `andrew-mbp/public-key`, all in the account given. It is run like the inventory, with the account, IDs and key ending that the inventory listed, which are not kept in this repository:
-
-```bash
-env -u OP_SERVICE_ACCOUNT_TOKEN -u OP_CONNECT_HOST -u OP_CONNECT_TOKEN \
-  OP_VAULT=home-ops OP_ACCOUNT="<account id>" \
-  TRIAL_ITEM_ID="<id>" TRIAL_REQUEST_ITEM_ID="<id>" TRIAL_KEY_ENDING="<four characters>" \
-  TRIAL_TASK_IDS="<gaming-pc>,<failed attempt>" TRIAL_CREDENTIAL_ID="<id>" \
-  yarn nx run truenas:counted-backup-trial-remove --output-style=stream
-```
+The trial's backup tasks, credential, Backblaze key and 1Password items were removed on 1 January 2027; the two items are in the 1Password archive. The files the trial stored under `counted/` in the bucket, and the folder `counted-backup-trial-fixture` in the root of the pool, stay.
 
 ### TODO: values to confirm before the first deploy
 
