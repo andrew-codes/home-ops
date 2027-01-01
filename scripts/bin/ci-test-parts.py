@@ -6,7 +6,7 @@ import importlib.util
 import json
 import os
 import pathlib
-import re
+import shlex
 import subprocess
 import sys
 
@@ -80,6 +80,26 @@ def pve_parts(files, parts=PVE_PARTS):
     return parts
 
 
+def words(command):
+    """A command's words as the shell reads them, without a leading ./."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    return [word.removeprefix("./") for word in lexer]
+
+
+def invoked(command):
+    """The files under tests/ a command runs, for the forms the scripts tests use; none for any other."""
+    line = words(command)
+    # unittest discovery names a file directly in tests/: it does not look into a folder that is not a package.
+    if line[:-1] == ["python3", "-m", "unittest", "discover", "-s", "tests", "-p"]:
+        return {f"tests/{line[-1]}"}
+    if line[:2] == ["node", "--test"]:
+        return set(line[2:])
+    if line[:1] == ["python3"]:
+        return set(line[1:2])
+    return set(line[:1])
+
+
 def scripts_parts(commands, autos, files, targets, parts=SCRIPTS_PARTS, auto_parts=SCRIPTS_AUTO_PARTS):
     """The (listed commands, auto-* files) of each part.
 
@@ -93,25 +113,17 @@ def scripts_parts(commands, autos, files, targets, parts=SCRIPTS_PARTS, auto_par
     stale = set(assigned) - set(commands)
     if missing or stale:
         raise ValueError(f"scripts test assignment differs: unassigned={sorted(missing)}, not listed={sorted(stale)}")
-    def named(path, by):
-        # A command names a file by its path. unittest discovery names one directly in tests/ alone:
-        # it does not look into a folder that is not a package.
-        forms = [rf"(?:\./)?{re.escape(path)}"]
-        folder, _, name = path.rpartition("/")
-        if folder == "tests":
-            forms.append(rf"-p {re.escape(name)}")
-        pattern = re.compile(rf"(?:^|\s)(?:{'|'.join(forms)})(?=\s|$)")
-        return any(pattern.search(command) for command in by)
-
-    twice = sorted(path for path in autos if named(path, commands))
+    # An auto-* file must not appear anywhere in a line, whatever runs it.
+    twice = sorted(set(autos) & {path for command in commands for path in (*words(command), *invoked(command))})
     if twice:
         raise ValueError(f"auto-* files run without a list line, remove: {twice}")
+    run = {path for command in [*commands, *targets] for path in invoked(command)}
     unrun = []
     for path in files:
         name = path.rsplit("/", 1)[-1]
         if not (".test." in name or (name.startswith("test") and name.endswith(".py"))) or path in autos:
             continue
-        if not named(path, [*commands, *targets]):
+        if path not in run:
             unrun.append(path)
     if unrun:
         raise ValueError(f"scripts test files that no part runs: {sorted(unrun)}")
@@ -127,8 +139,8 @@ def run_scripts(number):
     spec.loader.exec_module(runner)
     os.chdir(SCRIPTS)
     targets = json.loads((SCRIPTS / "project.json").read_text())["targets"]
-    wired = {dependency for name, target in targets.items() if name.startswith("ci-part-")
-             for dependency in target["dependsOn"] if dependency.startswith("test/")}
+    wired = {dependency for part in range(1, len(SCRIPTS_PARTS) + 1)
+             for dependency in targets[f"ci-part-{part}"]["dependsOn"] if dependency.startswith("test/")}
     others = [targets[name]["options"]["command"] for name in wired]
     files = [path.as_posix() for path in pathlib.Path("tests").rglob("*")
              if path.is_file() and "__pycache__" not in path.parts]

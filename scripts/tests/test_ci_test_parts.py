@@ -130,13 +130,14 @@ class ScriptsAssignments(unittest.TestCase):
                         self.assertLessEqual(max(lengths) - min(lengths), 1)
 
     def test_every_set_of_test_files_fails_exactly_when_one_would_not_run(self):
-        commands = ["./tests/listed.test.sh", "python3 -m unittest discover -s tests -p test_named.py", "python3 tests/direct.test.py"]
+        commands = ["./tests/listed.test.sh", "python3 -m unittest discover -s tests -p test_named.py", "python3 tests/direct.test.py",
+                    "echo tests/echoed.test.sh"]
         targets = ["node --test ./tests/target.test.mjs"]
         run = ["tests/listed.test.sh", "tests/test_named.py", "tests/direct.test.py", "tests/target.test.mjs",
                "tests/auto-new.test.sh", "tests/helper-container.py", "tests/wait.sh"]
         unrun = ["tests/new.test.sh", "tests/test_new.py", "tests/listed.test.sh.test.py", "tests/nested/listed.test.sh",
                  "tests/named.py.test.mjs", "tests/direct.test.p",
-                 "tests/fixtures/test_named.py"]
+                 "tests/fixtures/test_named.py", "tests/echoed.test.sh"]
         every = run + unrun
         for size in range(len(every) + 1):
             for files in itertools.combinations(every, size):
@@ -149,7 +150,8 @@ class ScriptsAssignments(unittest.TestCase):
                         parts.scripts_parts(commands, autos, list(files), targets, (commands,), (1,))
 
     def test_a_command_that_names_an_auto_file_fails(self):
-        for command in ("./tests/auto-a.test.sh", "python3 tests/auto-a.test.sh",
+        for command in ("./tests/auto-a.test.sh", "python3 tests/auto-a.test.sh", "python3 'tests/auto-a.test.sh'",
+                        '"./tests/auto-a.test.sh"', "true;./tests/auto-a.test.sh",
                         "python3 -m unittest discover -s tests -p auto-a.test.sh"):
             with self.subTest(command=command), self.assertRaisesRegex(ValueError, "without a list line"):
                 parts.scripts_parts([command], ["tests/auto-a.test.sh"], [], [], ((command,),), (1,))
@@ -199,6 +201,19 @@ class ScriptsAssignments(unittest.TestCase):
         autos = [f"./tests/{path.name}" for path in (folder / "scripts/tests").glob("auto-*")]
         self.assertIn("./tests/auto-zz-new.sh", autos)
         self.assertCountEqual([call for part in ran for call in part], listed + autos)
+
+    def test_a_target_no_part_calls_does_not_count_as_running_a_file(self):
+        folder = self.scripts_copy()
+        (folder / "scripts/tests/new.test.mjs").write_text("")
+        project = folder / "scripts/project.json"
+        config = json.loads(project.read_text())
+        config["targets"]["test/new"] = {"options": {"command": "node --test ./tests/new.test.mjs"}}
+        config["targets"][f"ci-part-{len(parts.SCRIPTS_PARTS) + 1}"] = {"dependsOn": ["test/new"]}
+        project.write_text(json.dumps(config))
+        results, _ = self.run_parts(folder)
+        for result in results:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("new.test.mjs", result.stderr)
 
     def test_a_test_file_in_no_part_fails_every_part_before_any_test_runs(self):
         for name in ("new.test.sh", "test_new.py"):
