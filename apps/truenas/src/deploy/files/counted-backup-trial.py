@@ -153,11 +153,13 @@ def check_fixture(source, files):
             raise foreign
         if found.st_uid != mine or found.st_nlink != 1:
             raise foreign
-        # A run that was cut off can leave a file without the permission to read it.
-        os.chmod(path, 0o600)
-        with open(path, "rb") as handle:
-            if handle.read(len(files[name]) + 1) != files[name]:
-                raise foreign
+        # What cannot be read cannot be shown to be the trial's.
+        try:
+            with open(path, "rb") as handle:
+                if handle.read(len(files[name]) + 1) != files[name]:
+                    raise foreign
+        except PermissionError:
+            raise foreign
 
 
 def make_fixture(source):

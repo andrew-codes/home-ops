@@ -339,7 +339,12 @@ describe("the counted backup trial on the NAS", () => {
     ["another file", (f: string) => fs.writeFileSync(`${f}/theirs`, "kept")],
     [
       "a file of the trial's name with other content",
-      (f: string) => fs.writeFileSync(`${f}/file-1.txt`, "kept"),
+      (f: string) =>
+        fs.writeFileSync(`${f}/file-1.txt`, "kept", { mode: 0o640 }),
+    ],
+    [
+      "a file it cannot read",
+      (f: string) => fs.writeFileSync(`${f}/file-1.txt`, "kept", { mode: 0 }),
     ],
     [
       "a link",
@@ -352,13 +357,28 @@ describe("the counted backup trial on the NAS", () => {
       const folder = path.join(tmpDirs.at(-1)!, "night")
       fs.mkdirSync(folder)
       fill(folder)
-      const before = fs.readdirSync(folder)
+      // Each entry's name, permissions and, where it can be read, bytes.
+      const held = () =>
+        fs.readdirSync(folder).map((entry) => {
+          const file = path.join(folder, entry)
+          const { mode } = fs.lstatSync(file)
+          // A link by where it leads: the stand-in NAS writes to that file.
+          if (fs.lstatSync(file).isSymbolicLink()) {
+            return [entry, mode, fs.readlinkSync(file)]
+          }
+          return [
+            entry,
+            mode,
+            mode & 0o400 ? fs.readFileSync(file, "utf8") : null,
+          ]
+        })
+      const before = held()
 
       const result = run()
 
       expect(result.output).toContain("is not the trial's")
       expect(result.status).toBe(1)
-      expect(fs.readdirSync(folder)).toEqual(before)
+      expect(held()).toEqual(before)
       expect(result.calls).not.toMatch(/\.(create|sync)\b/)
     },
     30_000,

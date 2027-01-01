@@ -126,7 +126,7 @@ const savedSecrets = async (
     const asked = items.find((item) => item.title.startsWith(requestTitle))
     if (asked) {
       throw new Error(
-        `Nothing changed: a key was asked for and never saved. Check Backblaze for the key ${asked.title.slice(requestTitle.length)}, delete it there, then delete the 1Password item "${asked.title}".`,
+        `Nothing changed: the key ${asked.title.slice(requestTitle.length)} was asked for and never saved. Backblaze may still make it, even while it lists none of that name. Keep the 1Password item "${asked.title}" and do not run this again until that request has been reconciled: report this message.`,
       )
     }
     return undefined
@@ -235,7 +235,7 @@ const newSecrets = async (
     key = { id: made.applicationKeyId, key: made.applicationKey }
   } catch (error: any) {
     throw new Error(
-      `${error.message} ${await removeUnanswered(withPorts, admin, keyName)} The 1Password item "${requestTitle}${keyName}" records the request.`,
+      `${error.message} ${await removeUnanswered(withPorts, admin, keyName)} The 1Password item "${requestTitle}${keyName}" records the request: keep it until the request has been reconciled.`,
     )
   }
   const password = randomBytes(32).toString("base64url")
