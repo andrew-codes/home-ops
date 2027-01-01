@@ -6,7 +6,9 @@
 #
 # Keep publishing the coverage report and the delta, but stop the partial
 # report window from failing the pull request. codecov/patch stays enforcing,
-# so new code is still gated on being covered.
+# so new code is still gated on being covered. That status needs an uploaded
+# report, and a failed upload does not fail its test job: a green job does not
+# show that the report arrived. Re-run the job to upload again.
 #
 # Dependabot's runs get no Actions secrets, so they have no upload token and
 # Codecov rate limits their uploads. The Verify workflow skips both uploads for

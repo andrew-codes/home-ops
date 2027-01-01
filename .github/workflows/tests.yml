@@ -10,13 +10,24 @@ on:
         type: string
         default: ""
 
+env:
+  # Every PowerShell of an account reads and writes one startup profile. Ones started together can damage
+  # it, and later starts can then crash ("The given assembly name was invalid"). No computer has the
+  # processors asked for here (hexadecimal), so .NET reads and writes no profile.
+  DOTNET_MultiCoreJitMinNumCpus: "7fffffff"
+
 jobs:
   firstmate_vm_1:
     name: Tests - firstmate-vm (part 1 of 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
+        # A fetch under 1 kB/s for two minutes is ended, and the action tries again.
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref }}
@@ -29,9 +40,13 @@ jobs:
   firstmate_vm_2:
     name: Tests - firstmate-vm (part 2 of 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref }}
@@ -44,9 +59,13 @@ jobs:
   firstmate_vm_3:
     name: Tests - firstmate-vm (part 3 of 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref }}
@@ -59,9 +78,13 @@ jobs:
   firstmate_vm_4:
     name: Tests - firstmate-vm (part 4 of 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref }}
@@ -74,9 +97,13 @@ jobs:
   pve_1:
     name: Tests - pve (part 1 of 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref }}
@@ -88,9 +115,13 @@ jobs:
   pve_2:
     name: Tests - pve (part 2 of 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref }}
@@ -102,9 +133,13 @@ jobs:
   pve_3:
     name: Tests - pve (part 3 of 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref }}
@@ -116,9 +151,13 @@ jobs:
   pve_4:
     name: Tests - pve (part 4 of 4)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref }}
@@ -136,9 +175,13 @@ jobs:
   windows_ci:
     name: Tests - resource-windows-ci
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref }}
@@ -149,15 +192,21 @@ jobs:
         with:
           terraform_version: "1.15.3"
           terraform_wrapper: false
+      - name: Show the PowerShell version
+        run: pwsh -NoProfile -Command '$PSVersionTable'
       - name: Run resource-windows-ci tests
         run: yarn nx run resource-windows-ci:test
 
   mac_mini:
     name: Tests - mac-mini
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref }}
@@ -168,9 +217,13 @@ jobs:
   other_1:
     name: Tests - remaining projects (part 1 of 2)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref }}
@@ -199,6 +252,8 @@ jobs:
       - name: Coverage
         # Dependabot has no Codecov token. The test step above still runs for it.
         if: always() && github.actor != 'dependabot[bot]'
+        # A Codecov outage does not fail tests that passed.
+        continue-on-error: true
         run: |
           projects="$(python3 scripts/bin/ci-test-parts.py projects 1)"
           yarn nx run-many --target=code-coverage --parallel=1 --projects="$projects"
@@ -208,9 +263,13 @@ jobs:
   other_2:
     name: Tests - remaining projects (part 2 of 2)
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 105
     steps:
       - uses: actions/checkout@v4
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           fetch-depth: 0
           ref: ${{ inputs.ref }}
@@ -236,6 +295,8 @@ jobs:
       - name: Coverage
         # Dependabot has no Codecov token. The test step above still runs for it.
         if: always() && github.actor != 'dependabot[bot]'
+        # A Codecov outage does not fail tests that passed.
+        continue-on-error: true
         run: |
           projects="$(python3 scripts/bin/ci-test-parts.py projects 2)"
           yarn nx run-many --target=code-coverage --parallel=1 --projects="$projects"

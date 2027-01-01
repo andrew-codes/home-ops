@@ -160,6 +160,9 @@ esac`,
     unattend,
     runnerRoot: path.join(root, "actions-runner/control4-drivers"),
     env: {
+      // PowerShells started together can damage the profile they share, and later starts can then crash.
+      // No computer has this many processors, so .NET reads and writes no profile.
+      DOTNET_MultiCoreJitMinNumCpus: "7fffffff",
       STUB_ROOT: root,
       STAND_INS: standIns,
       ProgramData: path.join(root, "ProgramData"),

@@ -119,6 +119,7 @@ subprocess.run(["passwd", "--delete", "tester"], check=True, capture_output=True
 os.makedirs("/run/sshd", exist_ok=True)
 subprocess.run(["ssh-keygen", "-A"], check=True, capture_output=True)
 subprocess.run(["/usr/sbin/sshd", "-E", "/var/log/sshd.log"], check=True)
+subprocess.run(["python3", "/wait-for-sshd.py", "127.0.0.1"], check=True)
 
 COMMON = ["-i", "/root/phone", "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
           "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null", "-o", "LogLevel=ERROR"]

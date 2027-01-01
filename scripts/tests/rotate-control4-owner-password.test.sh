@@ -144,7 +144,7 @@ other_lines() {
 }
 unrelated_edit_staged() {
   [ "$(git -C "$WORK/repo" diff --cached --name-only -- infrastructure/production/tailscale-operator/kustomization.yaml)" = "infrastructure/production/tailscale-operator/kustomization.yaml" ] \
-    && git -C "$WORK/repo" show :infrastructure/production/tailscale-operator/kustomization.yaml | grep -q '# concurrently staged edit'
+    && grep -q '# concurrently staged edit' < <(git -C "$WORK/repo" show :infrastructure/production/tailscale-operator/kustomization.yaml)
 }
 only_sealed_and_deployment_changed() {
   [ "$(git -C "$WORK/repo" show --name-only --format= HEAD | sort | tr '\n' ' ')" = "$(printf '%s\n' "$DEPLOYMENT" "$SEALED" | sort | tr '\n' ' ')" ]
@@ -197,13 +197,13 @@ sealed_owner_is_new() {
 # rotation read the owner password back through the generator.
 reads_only_control4_licenses() {
   grep -q '^read .*op://home-ops/control4-licenses/owner-password$' "$VAULT_DIR/argv.log" \
-    && ! grep '^read ' "$VAULT_DIR/argv.log" | grep -qv ' op://home-ops/control4-licenses/'
+    && ! grep -qv ' op://home-ops/control4-licenses/' < <(grep '^read ' "$VAULT_DIR/argv.log")
 }
 token_cleared() {
   grep -q '^token-unset$' "$VAULT_DIR/env.log" && ! grep -q '^token-set$' "$VAULT_DIR/env.log"
 }
 conventional_subject() {
-  git -C "$WORK/repo" log -1 --format=%s | grep -qE '^chore\(control4-licenses\): '
+  grep -qE '^chore\(control4-licenses\): ' < <(git -C "$WORK/repo" log -1 --format=%s)
 }
 pushed_to_branch() {
   [ "$(git -C "$WORK/origin.git" rev-parse "refs/heads/$BRANCH")" = "$(git -C "$WORK/repo" rev-parse HEAD)" ]
@@ -212,7 +212,7 @@ changed_owner() { [ "$(owner_line HEAD~1)" != "$(owner_line HEAD)" ]; }
 same_lease() { [ "$(lease_line HEAD~1)" = "$(lease_line HEAD)" ]; }
 same_other_lines() { [ "$(other_lines HEAD~1)" = "$(other_lines HEAD)" ]; }
 new_password_shape() {
-  [ "$1" != "$2" ] && printf %s "$1" | grep -qE '^[0-9a-f]{40}$'
+  [ "$1" != "$2" ] && [[ $1 =~ ^[0-9a-f]{40}$ ]]
 }
 
 # 1. A scratch clone with the working copy's scripts, the install and a throwaway

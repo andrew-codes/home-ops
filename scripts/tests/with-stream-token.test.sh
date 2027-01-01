@@ -60,7 +60,7 @@ check() { # check "name" condition-exit-status [detail]
   if [ "$2" -eq 0 ]; then ok "$1"; else bad "$1" "${3:-}"; fi
 }
 no_leak() { # no_leak "name" -- the dummy secret is not in $OUT
-  check "$1: secret not in output" "$(printf '%s' "$OUT" | grep -qF "$SECRET" && echo 1 || echo 0)"
+  check "$1: secret not in output" "$(grep -qF "$SECRET" <<<"$OUT" && echo 1 || echo 0)"
 }
 
 run() { # run args... ; stdout+stderr in $OUT, status in $RC
@@ -72,21 +72,21 @@ run() { # run args... ; stdout+stderr in $OUT, status in $RC
 echo "--- command runs with the credentials"
 run "$SCRIPT" child one "two words"
 check "exit status 0" "$RC" "$OUT"
-check "child sees the token" "$(printf '%s' "$OUT" | grep -q 'child: token ok' && echo 0 || echo 1)" "$OUT"
-check "child sees the account id from 1Password" "$(printf '%s' "$OUT" | grep -q 'child: account ok' && echo 0 || echo 1)" "$OUT"
-check "arguments pass through" "$(printf '%s' "$OUT" | grep -qF 'child: args=one two words' && echo 0 || echo 1)" "$OUT"
+check "child sees the token" "$(grep -q 'child: token ok' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
+check "child sees the account id from 1Password" "$(grep -q 'child: account ok' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
+check "arguments pass through" "$(grep -qF 'child: args=one two words' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
 no_leak "success"
 check "quiet: only the child's own output" "$([ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 3 ] && echo 0 || echo 1)" "$OUT"
 
 echo "--- account id sources"
-run CF_ACCOUNT_ID="env-account-id" "$SCRIPT" child
-check "CF_ACCOUNT_ID from the environment wins" "$(printf '%s' "$OUT" | grep -q 'child: account wrong' && echo 0 || echo 1)" "$OUT"
+run CF_ACCOUNT_ID="env-account-id" EXPECT_ACCOUNT="env-account-id" "$SCRIPT" child
+check "CF_ACCOUNT_ID from the environment wins" "$(grep -q 'child: account ok' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
 run EXPECT_ACCOUNT="$OTHER_ACCOUNT" STREAM_ACCOUNT_ID_OP_REF="op://other/item/acct" "$SCRIPT" child
-check "STREAM_ACCOUNT_ID_OP_REF overrides the default reference" "$(printf '%s' "$OUT" | grep -q 'child: account ok' && echo 0 || echo 1)" "$OUT"
+check "STREAM_ACCOUNT_ID_OP_REF overrides the default reference" "$(grep -q 'child: account ok' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
 run STREAM_ACCOUNT_ID_OP_REF="op://home-ops/cloudflare/missing-field" "$SCRIPT" child
 check "missing account-id field fails" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
-check "missing field error names the account id" "$(printf '%s' "$OUT" | grep -q 'CF_ACCOUNT_ID' && echo 0 || echo 1)" "$OUT"
-check "child did not run" "$(printf '%s' "$OUT" | grep -q 'child:' && echo 1 || echo 0)"
+check "missing field error names the account id" "$(grep -q 'CF_ACCOUNT_ID' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
+check "child did not run" "$(grep -q 'child:' <<<"$OUT" && echo 1 || echo 0)"
 no_leak "missing account id field"
 
 echo "--- exit code passes through"
@@ -108,22 +108,22 @@ check "--check fails on an empty value" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
 echo "--- failures"
 run FAKE_OP_MODE=fail "$SCRIPT" child
 check "op failure is non-zero" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
-check "op failure says what to do" "$(printf '%s' "$OUT" | grep -q 'op whoami' && echo 0 || echo 1)" "$OUT"
-check "child did not run" "$(printf '%s' "$OUT" | grep -q 'child:' && echo 1 || echo 0)"
+check "op failure says what to do" "$(grep -q 'op whoami' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
+check "child did not run" "$(grep -q 'child:' <<<"$OUT" && echo 1 || echo 0)"
 no_leak "op failure (op's stderr carries the secret)"
 
 run FAKE_OP_MODE=hang "$SCRIPT" child
 check "approval timeout is non-zero" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
-check "timeout mentions the desktop app and retry" "$(printf '%s' "$OUT" | grep -q 'desktop app may be waiting for approval' && printf '%s' "$OUT" | grep -q 'retry' && echo 0 || echo 1)" "$OUT"
+check "timeout mentions the desktop app and retry" "$(grep -q 'desktop app may be waiting for approval' <<<"$OUT" && grep -q 'retry' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
 no_leak "timeout"
 
 OUT="$(env PATH="$EMPTY_BIN:/usr/bin:/bin" "$(command -v bash)" "$SCRIPT" child 2>&1)"
 RC=$?
 check "missing op is non-zero" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
-check "missing op is named" "$(printf '%s' "$OUT" | grep -q 'not installed' && echo 0 || echo 1)" "$OUT"
+check "missing op is named" "$(grep -q 'not installed' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
 
 run "$SCRIPT" no-such-command-here
-check "unknown command fails clearly" "$([ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'no such command' && echo 0 || echo 1)" "$OUT"
+check "unknown command fails clearly" "$([ "$RC" -ne 0 ] && grep -q 'no such command' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
 no_leak "unknown command"
 
 run "$SCRIPT"
@@ -132,7 +132,7 @@ check "no command prints usage and fails" "$([ "$RC" -eq 2 ] && echo 0 || echo 1
 echo "--- xtrace is refused"
 OUT="$(env PATH="$FAKE_BIN:$PATH" bash -x "$SCRIPT" child 2>&1)"
 RC=$?
-check "bash -x refuses" "$([ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'xtrace' && echo 0 || echo 1)" "$OUT"
+check "bash -x refuses" "$([ "$RC" -ne 0 ] && grep -q 'xtrace' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
 no_leak "bash -x"
 OUT="$(env PATH="$FAKE_BIN:$PATH" SHELLOPTS=xtrace bash "$SCRIPT" child 2>&1)"
 RC=$?

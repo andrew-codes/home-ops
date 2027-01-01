@@ -40,6 +40,11 @@ jobs:
       queue: max
     steps:
       - uses: actions/checkout@v4
+        # A fetch under 1 kB/s for two minutes is ended, and the action tries again.
+        timeout-minutes: 10
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1000"
+          GIT_HTTP_LOW_SPEED_TIME: "120"
         with:
           fetch-depth: 0
           # Not main: another merge can land while the tests run.
@@ -54,7 +59,7 @@ jobs:
         with:
           node-version: "${{ steps.node_version.outputs.value }}"
       - name: Use Yarn
-        run: corepack enable
+        run: scripts/bin/use-yarn.sh
       - name: Use the Docker Hub cache
         uses: ./.github/actions/docker-hub-cache
       - name: Set up QEMU

@@ -160,6 +160,7 @@ def start_mac(host_key):
                       % (key, MAC / "state", MAC / "state", MAC / "bin"))
     Path("/run/sshd").mkdir(exist_ok=True)
     run("/usr/sbin/sshd", "-f", str(config), "-E", str(SSHD_LOG))
+    run(str(Path(__file__).with_name("wait-for-sshd.py")), "127.0.0.1")
 
 
 class Journey(unittest.TestCase):

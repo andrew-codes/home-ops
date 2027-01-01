@@ -76,13 +76,13 @@ check "upload was chunked" "$([ "$(jq -s '[.[] | select(.method=="PATCH")] | len
 check "upload metadata carries the title" "$([ "$(jq -r 'select(.metadata) | .metadata' "$WORK/state/requests.jsonl" | cut -d' ' -f2 | base64 -d)" = "Kitchen flythrough" ] && echo 0 || echo 1)"
 check "allowed origins set, trimmed" "$([ "$(jq -c 'select(.body) | .body.allowedOrigins' "$WORK/state/requests.jsonl")" = '["gallery.example.com","www.example.com"]' ] && echo 0 || echo 1)"
 check "token only ever sent as a bearer header" "$([ "$(jq -r 'select(.auth != null) | .auth' "$WORK/state/requests.jsonl" | sort -u)" = "Bearer $TOKEN" ] && echo 0 || echo 1)"
-check "token not echoed in output" "$(printf '%s' "$OUT" | grep -qF "$TOKEN" && echo 1 || echo 0)"
-check "waited for ready" "$(printf '%s' "$OUT" | grep -q 'ready' && echo 0 || echo 1)" "$OUT"
+check "token not echoed in output" "$(grep -qF "$TOKEN" <<<"$OUT" && echo 1 || echo 0)"
+check "waited for ready" "$(grep -q 'ready' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
 
 echo "--- refuses to overwrite a sidecar"
 run "$SCRIPT" "$SRC" "$ALBUM"
 check "second publish under the same name fails" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
-check "and says why" "$(printf '%s' "$OUT" | grep -q 'already exists' && echo 0 || echo 1)" "$OUT"
+check "and says why" "$(grep -q 'already exists' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
 
 echo "--- resume after a failed chunk"
 start_mock fail-first-patch
@@ -111,7 +111,7 @@ ALBUM3="$WORK/album3"
 mkdir -p "$ALBUM3"
 run CF_STREAM_API_TOKEN=nope "$SCRIPT" "$SRC" "$ALBUM3"
 check "fails" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
-check "explains the token or account" "$(printf '%s' "$OUT" | grep -q 'Stream: Edit' && echo 0 || echo 1)" "$OUT"
+check "explains the token or account" "$(grep -q 'Stream: Edit' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
 check "writes no sidecar" "$([ -z "$(find "$ALBUM3" -type f)" ] && echo 0 || echo 1)"
 
 echo "--- a failed encode"
@@ -120,14 +120,14 @@ ALBUM4="$WORK/album4"
 mkdir -p "$ALBUM4"
 run "$SCRIPT" "$SRC" "$ALBUM4"
 check "exits non-zero" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
-check "reports Stream's reason" "$(printf '%s' "$OUT" | grep -q 'unsupported codec' && echo 0 || echo 1)" "$OUT"
+check "reports Stream's reason" "$(grep -q 'unsupported codec' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
 
 echo "--- upload URL on an unexpected host"
 start_mock evil-location
 ALBUM5="$WORK/album5"
 mkdir -p "$ALBUM5"
 run "$SCRIPT" "$SRC" "$ALBUM5"
-check "refuses to send the token there" "$([ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q 'unexpected host' && echo 0 || echo 1)" "$OUT"
+check "refuses to send the token there" "$([ "$RC" -ne 0 ] && grep -q 'unexpected host' <<<"$OUT" && echo 0 || echo 1)" "$OUT"
 check "no PATCH was made" "$([ "$(jq -s '[.[] | select(.method=="PATCH")] | length' "$WORK/state/requests.jsonl")" = 0 ] && echo 0 || echo 1)"
 
 echo "--- sidecar only, with --uid and an explicit hostname"
@@ -147,7 +147,7 @@ check "uses the override hostname" "$([ "$(jq -r .iframe "$ALBUM7/From uid.strea
 echo "--- missing configuration"
 OUT="$(env -u CF_ACCOUNT_ID CF_STREAM_API_TOKEN=x "$SCRIPT" "$SRC" "$ALBUM" 2>&1)"
 RC=$?
-check "names the missing variable" "$([ "$RC" -ne 0 ] && printf '%s' "$OUT" | grep -q CF_ACCOUNT_ID && echo 0 || echo 1)" "$OUT"
+check "names the missing variable" "$([ "$RC" -ne 0 ] && grep -q CF_ACCOUNT_ID <<<"$OUT" && echo 0 || echo 1)" "$OUT"
 run "$SCRIPT" "$SRC" "$ALBUM" --name ".hidden"
 check "refuses a title starting with a dot" "$([ "$RC" -ne 0 ] && echo 0 || echo 1)"
 run "$SCRIPT" "$SRC" "$ALBUM" --name "a/b"

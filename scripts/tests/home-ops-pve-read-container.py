@@ -383,6 +383,7 @@ def setUpModule():
                         "ForceCommand=" + str(logged), "-o",
                         "SetEnv=STAND_IN_NODE=%s STAND_IN_NAME=%s PATH=%s:/usr/bin:/bin" % (node, OWN_NAMES[node], node_bin)],
                        check=True)
+        subprocess.run([sys.executable, str(Path(__file__).with_name("wait-for-sshd.py")), address], check=True)
 
 
 # The ssh settings of root on both nodes.
