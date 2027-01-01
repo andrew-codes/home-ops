@@ -243,10 +243,10 @@ One more unused key, left by a switch run that stopped, is not covered by the li
 
 TrueNAS's restic backup (`cloud_backup`, `keep_last`) was tried against Backblaze on 1 January 2027. It counts a partial backup like a complete one, so after one partial backup only 3 of the last 4 complete backups stayed. The [3-day limit](#bucket-lifecycle-how-many-versions-are-kept) stays the method.
 
-`truenas:counted-backup-trial-remove` ([`counted-backup-trial-remove.ts`](scripts/counted-backup-trial-remove.ts)) removes what the trial left on the NAS, in Backblaze and in 1Password. It is run by the captain in Terminal on the MacBook Pro, never an agent session, with `op` signed in to the 1Password app:
+`truenas:counted-backup-trial-remove` ([`counted-backup-trial-remove.ts`](scripts/counted-backup-trial-remove.ts)) removes what the trial left on the NAS, in Backblaze and in 1Password. It changes nothing when something there may not be the trial's. It deletes the trial's tasks, credential, fixture folder, files in the bucket and Backblaze key for good, runs one cron job as root to remove the folder, archives the two 1Password items, and then reads back that all of it is gone and that the cloud syncs and lifecycle rules are as before. It uploads nothing and makes a few ordinary Backblaze API calls. It is run by the captain in Terminal on the MacBook Pro, never an agent session, with `op` signed in to the 1Password app:
 
 ```bash
-env -u OP_SERVICE_ACCOUNT_TOKEN OP_VAULT=<vault-name> \
+env -u OP_SERVICE_ACCOUNT_TOKEN OP_VAULT=home-ops \
   yarn nx run truenas:counted-backup-trial-remove --output-style=stream
 ```
 
