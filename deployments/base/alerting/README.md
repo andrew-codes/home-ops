@@ -346,6 +346,19 @@ The firstmate VM updates [Infinitary](../../../resources/firstmate-vm/README.md#
 - **Nothing fires before the first report**, so the rules are quiet until the update is deployed. After 30 days without a report they go quiet again.
 - **Unit tests.** `resources/firstmate-vm/tests/infinitary-update-rules.test.yaml` runs the rules through `vmalert-tool` (`resources/firstmate-vm/scripts/test-rules.sh`, or `yarn nx test firstmate-vm`; needs Docker).
 
+## windows-dev disk space
+
+The `windows-dev-disk` VMRule in `deployments/production/alerting/windows-dev-disk-vmrules.yaml` reads the startup disk figures behind the Infinitary computers dashboard (total minus used). Its daily lows are the dashboard's `Daily minimum free space` panel.
+
+| Rule                     | Severity | Fires when                                                   |
+| ------------------------ | -------- | ------------------------------------------------------------ |
+| `WindowsDevDiskSpaceLow` | warning  | C: on windows-dev has had under 100 GiB free for over 1 hour |
+
+- **What to do.** Check what holds the space. If it is below 80 GiB on two days in one week, ask home-ops to check a 100 GiB expansion.
+- **A missing reading is not a reading.** While windows-dev is off, the alert does not start and its 1 hour wait does not run. A firing alert clears after 1 hour without a low reading, including when there are no readings at all.
+- **It finds the computer by name.** Renaming windows-dev in Infinitary silences the rule until its selector is changed.
+- **Unit tests.** `apps/alerting/tests/windows-dev-disk-rules.test.yaml`, run by `apps/alerting/scripts/test-rules.sh`.
+
 ## Door locks
 
 The `DoorLockUnavailable` rule (warning) is the `door-locks` VMRule in `deployments/production/alerting/door-lock-vmrules.yaml`. It reads `homeassistant_entity_available` from Home Assistant's metrics and fires when a door lock stays unavailable for 10 minutes, for example when Z-Wave is down. The push reads `Front door lock is unavailable`.

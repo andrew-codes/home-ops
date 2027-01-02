@@ -1,0 +1,30 @@
+# Free space on windows-dev's C: drive, from the readings the Infinitary computers dashboard
+# already has (resources/firstmate-vm, files/infinitary-computers): startup disk total minus used.
+# The sender leaves out what Infinitary does not know, such as while windows-dev is off, so a
+# missing reading is no value here: it neither starts the alert nor counts toward its wait.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: windows-dev-disk
+spec:
+  groups:
+    - name: windows-dev-disk
+      rules:
+        # A short build takes tens of GiB and gives them back: on December 28, 2026 one went
+        # down to 79 GiB free and was back above 100 GiB in 15 minutes. The 1 hour wait
+        # leaves that quiet. Infinitary's nightly update stops the readings for up to 45
+        # minutes, so keep_firing_for holds a firing alert through it instead of resolving
+        # and sending it again every night.
+        - alert: WindowsDevDiskSpaceLow
+          expr: >-
+            infinitary_computer_disk_total_bytes{computer="windows-dev"}
+            - infinitary_computer_disk_used_bytes{computer="windows-dev"}
+            < 100 * 1024 * 1024 * 1024
+          for: 1h
+          keep_firing_for: 1h
+          labels:
+            severity: warning
+          annotations:
+            summary: "windows-dev has under 100 GiB free on C: - check what holds the space"
+            description: "windows-dev's C: drive has {{ $value | humanize1024 }}B free and has been under 100 GiB for an hour. Check what holds the space. If it is below 80 GiB on two days in one week, ask home-ops to check a 100 GiB expansion of the disk; the Daily minimum free space panel shows each day's lowest."
+            dashboard_url: https://grafana.smith-simms.family/d/infinitary-computers/infinitary-computers

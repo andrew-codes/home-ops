@@ -1329,6 +1329,87 @@
       "id": 13
     },
     {
+      "type": "timeseries",
+      "title": "Daily minimum free space",
+      "description": "The least free space read on each computer's startup disk in the 24 hours before each bar, over 30 days whatever the dashboard's range. A day with no reading has no bar. The lines are at 100 GiB, where windows-dev warns, and 80 GiB.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "interval": "1d",
+      "timeFrom": "30d",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "min by (computer) (min_over_time((infinitary_computer_disk_total_bytes{computer=~\"$computer\"} - infinitary_computer_disk_used_bytes{computer=~\"$computer\"})[1d:1m]))",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{computer}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "decimals": 1,
+          "color": {
+            "mode": "palette-classic-by-name"
+          },
+          "min": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "barAlignment": -1,
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "showPoints": "never",
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 85899345920
+              },
+              {
+                "color": "orange",
+                "value": 107374182400
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "asc"
+        }
+      },
+      "id": 16
+    },
+    {
       "type": "row",
       "title": "Projects and tasks",
       "collapsed": false,
@@ -1337,7 +1418,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 30
+        "y": 38
       },
       "id": 14
     },
@@ -1348,7 +1429,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 31
+        "y": 39
       },
       "datasource": {
         "type": "prometheus",

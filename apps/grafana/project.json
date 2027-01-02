@@ -10,6 +10,7 @@
         "{projectRoot}/**/*",
         "{workspaceRoot}/packages/test-leftovers/leftovers.*",
         "{workspaceRoot}/deployments/base/grafana/dashboards/hardware-health.json",
+        "{workspaceRoot}/deployments/base/grafana/dashboards/infinitary-computers.json",
         "{workspaceRoot}/deployments/base/grafana/dashboards/pve.json",
         "{workspaceRoot}/deployments/base/grafana/dashboards/velero.json",
         "{workspaceRoot}/deployments/base/grafana/dashboards/wan.json",
