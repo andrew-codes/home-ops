@@ -1,6 +1,7 @@
 ---
 # The daily backup of every guest, except backup_exclude_vmids, to the PBS storage, and the notification that
-# mails backup failures (and only failures) to backup_notify_email. Both are
+# mails backup failures (and only failures) to backup_notify_email, which
+# scripts/deploy.ts reads from 1Password (pve-next/notify-email). Both are
 # cluster-wide objects, kept with pvesh, so the play can run again without
 # creating a second copy:
 #

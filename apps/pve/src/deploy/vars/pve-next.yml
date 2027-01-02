@@ -33,7 +33,6 @@ backup_job_comment: "Every guest but the CI machines to PBS, managed by apps/pve
 # are the CI machines (resources/k8s-ci and resources/windows-ci, scripts/vm.ts): they
 # are rebuilt from the repo, not restored.
 backup_exclude_vmids: "30200,30400"
-backup_notify_email: notify@smith-simms.family
 backup_notify_target: backup-failures-mail
 backup_notify_matcher: backup-failures
 

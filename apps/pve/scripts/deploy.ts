@@ -8,6 +8,22 @@ import path from "path"
 import { defaultNode, resolveNode } from "./node"
 import { withOperatorIdentity } from "./operator-identity"
 
+// One address and nothing else: the play hands it to Proxmox as it is, and a mail target that
+// reaches nobody would hide a failed backup.
+const emailPattern = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/
+
+const backupNotifyEmail = async (
+  configurationApi: ConfigurationApi<Configuration>,
+): Promise<string> => {
+  const email = (await configurationApi.get("pve-next/notify-email")).trim()
+  if (!emailPattern.test(email)) {
+    throw new Error(
+      "The notify-email field of the pve-next item is not a single email address.",
+    )
+  }
+  return email
+}
+
 /**
  * Sets up pve-next, or with PVE_NODE the node of that 1Password item (see node.ts). The passwords are read from 1Password here and reach
  * ansible-playbook in its environment (see runPlaybook's secretVars), so they are
@@ -54,6 +70,7 @@ const run = async (
               "pve-next-iso/password",
             ),
             pbs_password: await configurationApi.get("pbs/backup-password"),
+            backup_notify_email: await backupNotifyEmail(configurationApi),
           },
         }
       : { vars: {}, secretVars: {} }

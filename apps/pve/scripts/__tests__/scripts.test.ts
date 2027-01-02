@@ -36,6 +36,7 @@ const KEY =
 const values: Record<string, string> = {
   "pve-next/host": "192.0.2.5",
   "pve-next/password": " next root password\n",
+  "pve-next/notify-email": "backup-alerts@example.com\n",
   "pve-node-2/hostname": "node-b\n",
   "pve-node-2/host": "192.0.2.6",
   "pve-node-2/password": "\tnode two root password ",
@@ -416,18 +417,42 @@ describe("deploy", () => {
     })
   })
 
-  it("neither reads nor passes the ISO and PBS credentials for a node, which skips every task that uses them", async () => {
+  it("gives pve-next the saved failure mail address, off the command line", async () => {
+    await deploy(configuration())
+    const [, , vars, , secretVars] = run.mock.calls[0]
+    expect(secretVars).toMatchObject({
+      backup_notify_email: "backup-alerts@example.com",
+    })
+    expect(JSON.stringify(vars)).not.toContain("backup-alerts@example.com")
+  })
+
+  it.each(["", "backup-alerts", "one@example.com, two@example.com"])(
+    "stops before any host contact when the saved failure mail address is %j",
+    async (saved) => {
+      await expect(
+        deploy(configuration({ "pve-next/notify-email": saved })),
+      ).rejects.toThrow(
+        "The notify-email field of the pve-next item is not a single email address.",
+      )
+      expect(identity).not.toHaveBeenCalled()
+      expect(run).not.toHaveBeenCalled()
+    },
+  )
+
+  it("neither reads nor passes the ISO and PBS credentials or the failure mail address for a node, which skips every task that uses them", async () => {
     process.env.PVE_NODE = "pve-node-2"
     const api = configuration()
     await deploy(api)
     const asked = jest.mocked(api.get).mock.calls.map(([name]) => String(name))
-    expect(asked.filter((name) => /iso|pbs/.test(name))).toEqual([])
+    expect(asked.filter((name) => /iso|pbs|notify/.test(name))).toEqual([])
     const [, , vars, , secretVars] = run.mock.calls[0]
     expect(
-      Object.keys(vars as object).filter((key) => /iso|pbs/.test(key)),
+      Object.keys(vars as object).filter((key) => /iso|pbs|notify/.test(key)),
     ).toEqual([])
     expect(
-      Object.keys(secretVars as object).filter((key) => /iso|pbs/.test(key)),
+      Object.keys(secretVars as object).filter((key) =>
+        /iso|pbs|notify/.test(key),
+      ),
     ).toEqual([])
     expect(vars).toMatchObject({ nut_monitor_username: "monitor" })
     expect(secretVars).toMatchObject({

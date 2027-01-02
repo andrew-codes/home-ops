@@ -33,7 +33,8 @@ APP = pathlib.Path(__file__).resolve().parent.parent
 DEPLOY = APP / "src" / "deploy"
 ANSIBLE = shutil.which("ansible-playbook")
 
-# vars/pve-next.yml as it stood before the node profiles, then the four per-node switches
+# vars/pve-next.yml as it stood before the node profiles, less the failure mail address, which
+# scripts/deploy.ts now reads from 1Password, then the four per-node switches
 # pve-next's profile turns on. A new key or a changed value in either file fails this.
 PVE_NEXT_VARS = {
     "pve_minimum_series": "9.3",
@@ -49,7 +50,6 @@ PVE_NEXT_VARS = {
     "backup_job_schedule": "21:00",
     "backup_job_comment": "Every guest but the CI machines to PBS, managed by apps/pve",
     "backup_exclude_vmids": "30200,30400",
-    "backup_notify_email": "notify@smith-simms.family",
     "backup_notify_target": "backup-failures-mail",
     "backup_notify_matcher": "backup-failures",
     "observability_syslog_port": 30514,
