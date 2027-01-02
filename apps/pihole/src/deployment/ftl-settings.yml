@@ -141,10 +141,13 @@
   failed_when: false
   no_log: true
 
+# On stdin, because Ansible puts the values of `environment:` on the command line
+# of ssh, where the process list of the computer that deploys shows them.
 - name: Set password
-  ansible.builtin.shell: pihole setpassword "$PIHOLE_PASSWORD"
-  environment:
-    PIHOLE_PASSWORD: "{{ pihole_password }}"
+  ansible.builtin.shell:
+    cmd: pihole setpassword "$(cat)"
+    stdin: "{{ pihole_password | string }}"
+    stdin_add_newline: false
   when: pihole_password_wrong | bool and not (pihole_dns_records_only | bool)
   no_log: true
   changed_when: true

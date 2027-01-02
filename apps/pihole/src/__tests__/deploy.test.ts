@@ -12,7 +12,13 @@ jest.mock("@ha/logger", () => ({
   logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }))
 
-import { standInHostKey } from "@ha/ssh-public-keys/test-support/host-keys"
+import {
+  answersTheQuestion,
+  standInHostKey,
+} from "@ha/ssh-public-keys/test-support/host-keys"
+import fs from "fs"
+import os from "os"
+import path from "path"
 import deploy from "../../scripts/deploy"
 
 const values: Record<string, string> = {
@@ -112,4 +118,43 @@ describe("deploy", () => {
       expect(deployObservability).not.toHaveBeenCalled()
     },
   )
+
+  // The ask: whoever lists the processes of the computer that deploys does not see
+  // the web password. The real runPlaybook starts a stand-in ansible-playbook here.
+  it("gives ansible-playbook the web password in its environment, not in its arguments", async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pihole-deploy-"))
+    const program = (name: string, lines: string) =>
+      fs.writeFileSync(path.join(directory, name), `#!/bin/sh\n${lines}\n`, {
+        mode: 0o755,
+      })
+    const record = (name: string) =>
+      fs.readFileSync(path.join(directory, name), "utf8")
+    program("ssh", `${answersTheQuestion}\nexit 255`)
+    program(
+      "ansible-playbook",
+      `printf '%s\\n' "$@" > '${directory}/arguments'
+printf '%s' "$HA_ANSIBLE_SECRET_VARS" > '${directory}/secrets'`,
+    )
+    runPlaybook.mockImplementation(
+      jest.requireActual("@ha/ansible").runPlaybook,
+    )
+    const password = `{{ 7*7 }} "$(id)" not-real-8f3k`
+    const searchPath = process.env.PATH
+    process.env.PATH = `${directory}:${searchPath}`
+    try {
+      await deploy({
+        get: async (key: string) =>
+          key === "pihole/password" ? password : values[key],
+      } as any)
+
+      expect(record("arguments")).toMatch(/src\/deployment\/index\.yml$/m)
+      expect(record("arguments")).not.toContain("not-real-8f3k")
+      expect(JSON.parse(record("secrets"))).toEqual({
+        pihole_password: password,
+      })
+    } finally {
+      process.env.PATH = searchPath
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  })
 })
