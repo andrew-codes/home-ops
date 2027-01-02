@@ -4,6 +4,8 @@
 # missing reading is no value here: the rule reads only a total and a used figure that were read
 # together in the last 90 seconds. Without that window vmalert carries a reading forward for
 # 5 minutes, which could finish the wait after the readings stopped.
+# for: is the hour plus those 90 seconds, so the reading that fires the alert was taken at
+# least an hour after the first low one: a reading that never came cannot complete the hour.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:
@@ -24,7 +26,7 @@ spec:
             and (tlast_over_time(infinitary_computer_disk_total_bytes{computer="windows-dev"}[90s])
               == tlast_over_time(infinitary_computer_disk_used_bytes{computer="windows-dev"}[90s])))
             < 100 * 1024 * 1024 * 1024
-          for: 1h
+          for: 3690s
           keep_firing_for: 1h
           labels:
             severity: warning

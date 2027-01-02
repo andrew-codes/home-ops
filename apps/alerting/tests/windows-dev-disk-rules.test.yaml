@@ -17,8 +17,8 @@ tests:
       - series: 'infinitary_computer_disk_used_bytes{computer="windows-dev",computer_id="w"}'
         values: "347892350976x120"
     alert_rule_test:
-      - { eval_time: 59m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }
-      - eval_time: 61m
+      - { eval_time: 61m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }
+      - eval_time: 62m
         alertname: WindowsDevDiskSpaceLow
         exp_alerts:
           - exp_labels:
@@ -79,17 +79,18 @@ tests:
       - { eval_time: 90m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }
       - { eval_time: 119m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }
 
-  # The last reading is 2 minutes old when the hour ends, so the hour is not complete.
-  - name: readings that stop just before the hour do not complete the wait
+  # Low at minutes 0 to 59 and no reading at minute 60: the hour was never read in full.
+  - name: a reading missed in the last minute does not complete the wait
     interval: 1m
     input_series:
       - series: 'infinitary_computer_disk_total_bytes{computer="windows-dev",computer_id="w"}'
-        values: "429496729600x58 _x60"
+        values: "429496729600x59 _x60"
       - series: 'infinitary_computer_disk_used_bytes{computer="windows-dev",computer_id="w"}'
-        values: "347892350976x58 _x60"
+        values: "347892350976x59 _x60"
     alert_rule_test:
       - { eval_time: 60m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }
       - { eval_time: 61m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }
+      - { eval_time: 62m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }
       - { eval_time: 63m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }
 
   # A size and a used figure that were never read together are not a reading.
