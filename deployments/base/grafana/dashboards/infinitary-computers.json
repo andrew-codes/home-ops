@@ -56,7 +56,7 @@
     "to": "now"
   },
   "timepicker": {},
-  "timezone": "browser",
+  "timezone": "America/New_York",
   "title": "Infinitary computers",
   "uid": "infinitary-computers",
   "version": 1,
@@ -1329,6 +1329,90 @@
       "id": 13
     },
     {
+      "type": "timeseries",
+      "title": "Daily minimum free space",
+      "description": "The least free space read on each computer's startup disk in each New York calendar day, over the last 30 days. An absolute time range of up to a year shows the days whose midnight is in it instead; a longer one may be refused. A bar starts at its day's midnight, and today's is the lowest so far. A day with no reading has no bar. The lines are at 100 GiB, where windows-dev warns, and 80 GiB.",
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 30
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "interval": "1h",
+      "maxDataPoints": 20000,
+      "timeFrom": "30d",
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "editorMode": "code",
+          "expr": "WITH (\n  total = infinitary_computer_disk_total_bytes{computer=~\"$computer\"},\n  used = infinitary_computer_disk_used_bytes{computer=~\"$computer\"},\n  # A size and a used figure read together, in the 5 seconds that end \"back\" before each point.\n  slot(back) = (last_over_time(total[5s] offset back) - last_over_time(used[5s] offset back))\n    and (tlast_over_time(total[5s] offset back) == tlast_over_time(used[5s] offset back)),\n  # Readings are over 5 seconds apart, so a slot holds at most one and no low is passed over.\n  pair = min(slot(1ms), slot(5001ms), slot(10001ms), slot(15001ms), slot(20001ms), slot(25001ms))\n    by (computer, computer_id),\n  ny = timezone_offset(\"America/New_York\"),\n  midnight = (time() + ny) % 86400 == 0,\n  # How far the clock moves in the day that starts at this point.\n  moved = (timezone_offset(\"America/New_York\") offset -12h) - ny\n)\nmin by (computer) (\n  (min_over_time(pair[23h:30s] offset -23h) and on() (midnight and moved == 3600))\n  or (min_over_time(pair[24h:30s] offset -24h) and on() (midnight and moved == 0))\n  or (min_over_time(pair[25h:30s] offset -25h) and on() (midnight and moved == -3600))\n)",
+          "refId": "A",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{computer}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "decimals": 1,
+          "color": {
+            "mode": "palette-classic-by-name"
+          },
+          "min": 0,
+          "custom": {
+            "drawStyle": "bars",
+            "barAlignment": 1,
+            "insertNulls": 2592000000,
+            "axisSoftMax": 128849018880,
+            "lineWidth": 1,
+            "fillOpacity": 70,
+            "showPoints": "never",
+            "thresholdsStyle": {
+              "mode": "dashed"
+            }
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "transparent",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 85899345920
+              },
+              {
+                "color": "orange",
+                "value": 107374182400
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "asc"
+        }
+      },
+      "id": 16
+    },
+    {
       "type": "row",
       "title": "Projects and tasks",
       "collapsed": false,
@@ -1337,7 +1421,7 @@
         "h": 1,
         "w": 24,
         "x": 0,
-        "y": 30
+        "y": 38
       },
       "id": 14
     },
@@ -1348,7 +1432,7 @@
         "h": 10,
         "w": 24,
         "x": 0,
-        "y": 31
+        "y": 39
       },
       "datasource": {
         "type": "prometheus",
