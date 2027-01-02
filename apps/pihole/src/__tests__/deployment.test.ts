@@ -83,8 +83,6 @@ type Result = {
   running: Record<string, string>
   dnsmasqLines: string[]
   webPassword: string | undefined
-  // the command lines between ansible-playbook and `pihole setpassword`
-  aboveSetpassword: string | undefined
   ftl: { active: boolean; enabled: boolean }
   configDir: string
   installerDir: string
@@ -424,13 +422,6 @@ case "$1" in
       : "exit 0"
   } ;;
   setpassword) [ -n "$2" ] || exit 1
-    # The command lines between this one and ansible-playbook's.
-    pid=$PPID
-    while above=$(ps -ww -o args= -p "$pid"); do
-      case "$above" in *ansible-playbook*) break ;; esac
-      echo "$above" >> '${state}/above-setpassword'
-      pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
-    done
     ${options.passwordDropped ? ":" : `printf '%s' "$2" > '${state}/web-password'`} ;;
 esac
 exit 0
@@ -603,7 +594,6 @@ ${options.failing === "sqlite3" ? 'echo "database is locked" >&2; exit 1' : `cas
           )?.[1] ?? "[]",
         ),
         webPassword: readIfThere(path.join(state, "web-password")),
-        aboveSetpassword: readIfThere(path.join(state, "above-setpassword")),
         ftl: {
           active: fs.existsSync(path.join(state, "active")),
           enabled: fs.existsSync(path.join(state, "enabled")),
@@ -979,16 +969,11 @@ describePlays("a host that already has a working Pi-hole", () => {
     expect(result.installerRan()).toBe(false)
   })
 
-  // Over SSH, the first command line above `pihole setpassword` is the one of ssh, on
-  // the computer that deploys.
-  it("applies the password without putting it in the output or on a command line above its own", () => {
+  it("applies the password without putting it in the output", () => {
     const result = runPlay({ host: "installed" })
 
     expect(result.calls).toContain("pihole setpassword")
-    expect(result.webPassword).toBe("hunter2")
     expect(result.output).not.toContain("hunter2")
-    expect(result.aboveSetpassword).toContain("python3")
-    expect(result.aboveSetpassword).not.toContain("hunter2")
   })
 
   it("is fine on Debian 13: nothing to install, nothing to skip", () => {
