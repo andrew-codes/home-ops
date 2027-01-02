@@ -108,6 +108,42 @@ describe("the web password", () => {
   const record = (name: string) =>
     fs.readFileSync(path.join(directory, "record", name), "utf8")
 
+  /** Runs the play's own task for each password, each on a host of its own. */
+  const setPasswords = async (sent: string[]) => {
+    const deployment = path.join(__dirname, "..", "deployment")
+    const task = parse(
+      fs.readFileSync(path.join(deployment, "ftl-settings.yml"), "utf8"),
+    ).find(({ name }: { name: string }) => name === "Set password")
+    const playbook = path.join(directory, "play.yml")
+    fs.writeFileSync(
+      playbook,
+      stringify([
+        {
+          hosts: "all",
+          connection: "local",
+          gather_facts: false,
+          vars_files: [path.join(deployment, "vars.yml")],
+          tasks: [task],
+        },
+      ]),
+    )
+    process.env.ANSIBLE_HOME = path.join(directory, "ansible-home")
+    process.env.ANSIBLE_FORKS = "16"
+    await runPlaybook(
+      playbook,
+      { playChecks: sent.map((_, index) => `password-${index}`) },
+      {
+        pihole_password:
+          "{{ passwords[ansible_play_hosts_all.index(inventory_hostname)] }}",
+        pihole_password_wrong: true,
+        pihole_dns_records_only: false,
+      },
+      undefined,
+      { passwords: sent },
+      { quiet: true },
+    )
+  }
+
   it("reaches a stand-in ansible-playbook unchanged, and its arguments are the same for every password", async () => {
     program("ssh", `${answersTheQuestion}\nexit 255`)
     program(
@@ -159,41 +195,9 @@ while above=$(ps -ww -o args= -p "$pid"); do
   pid=$(ps -o ppid= -p "$pid" | tr -d ' ')
 done`,
       )
-      const deployment = path.join(__dirname, "..", "deployment")
-      const task = parse(
-        fs.readFileSync(path.join(deployment, "ftl-settings.yml"), "utf8"),
-      ).find(({ name }: { name: string }) => name === "Set password")
-      const playbook = path.join(directory, "play.yml")
-      fs.writeFileSync(
-        playbook,
-        stringify([
-          {
-            hosts: "all",
-            connection: "local",
-            gather_facts: false,
-            vars_files: [path.join(deployment, "vars.yml")],
-            tasks: [task],
-          },
-        ]),
-      )
-      process.env.ANSIBLE_HOME = path.join(directory, "ansible-home")
-      process.env.ANSIBLE_FORKS = "16"
       const sent = passwords(150)
 
-      // One host for each password, so that one play tries them all.
-      await runPlaybook(
-        playbook,
-        { playChecks: sent.map((_, index) => `password-${index}`) },
-        {
-          pihole_password:
-            "{{ passwords[ansible_play_hosts_all.index(inventory_hostname)] }}",
-          pihole_password_wrong: true,
-          pihole_dns_records_only: false,
-        },
-        undefined,
-        { passwords: sent },
-        { quiet: true },
-      )
+      await setPasswords(sent)
 
       const names = fs.readdirSync(path.join(directory, "record"))
       const given = names.filter((name) => !name.endsWith(".above"))
@@ -204,5 +208,18 @@ done`,
       expect([...above]).toEqual([expect.stringContaining("python3")])
     },
     120_000,
+  )
+
+  needsAnsible(it)(
+    "is not set when it cannot be read to its end",
+    async () => {
+      program("cat", 'touch "$RECORD/read"\nprintf part\nexit 1')
+      program("pihole", 'touch "$RECORD/called"')
+
+      await expect(setPasswords(["the-whole-password"])).rejects.toThrow()
+
+      expect(fs.readdirSync(path.join(directory, "record"))).toEqual(["read"])
+    },
+    60_000,
   )
 })

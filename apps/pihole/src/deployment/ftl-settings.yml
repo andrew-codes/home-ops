@@ -143,10 +143,11 @@
 
 # On stdin, because Ansible puts the values of `environment:` on the command line
 # of ssh, where the process list of the computer that deploys shows them. The dot
-# keeps line ends at the end of the password, which $(...) would cut off.
+# keeps line ends at the end of the password, which $(...) would cut off. Without the
+# whole password there is no dot, and `pihole` does not run.
 - name: Set password
   ansible.builtin.shell:
-    cmd: password=$(cat; echo .) && pihole setpassword "${password%.}"
+    cmd: password=$(cat && echo .) && pihole setpassword "${password%.}"
     stdin: "{{ pihole_password | string }}"
     stdin_add_newline: false
   when: pihole_password_wrong | bool and not (pihole_dns_records_only | bool)
