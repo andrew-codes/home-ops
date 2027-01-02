@@ -1,8 +1,8 @@
 # Control4 Linux runners
 
-The CI cluster runs the five Linux build and test jobs for `control4-drivers`. The scale set is `control4-drivers-linux`. It has no idle runners and allows five one-job pods. Each runner has a 2 CPU and 4 GiB limit. The namespace quota covers five pods. The controller and listener run separately from that quota.
+The CI cluster provides the `control4-drivers-linux` scale set for the five Linux build and test jobs in `control4-drivers`. It has no idle runners and allows five one-job pods. Each runner has a 2 CPU and 4 GiB limit. The namespace quota covers five pods. The controller and listener run separately from that quota.
 
-The CI VM is planned for the new 128 GB, 16-core Proxmox node: 12 vCPUs at half CPU weight, 24 GiB of memory and a 100 GiB disk. Five runner limits total 20 GiB, leaving about 4 GiB for k3s, Flux and the controllers. The node's usable memory and real job peaks still need measurement. The image build and the Linux helper stay on GitHub-hosted machines. Runner pods use no Docker daemon, Docker socket or privileged container.
+The CI VM runs on the second Proxmox node. It has 12 vCPUs at half CPU weight, 24 GiB of memory and a 100 GiB disk. Five runner limits total 20 GiB, leaving about 4 GiB for k3s, Flux and the controllers. The image build and the Linux helper stay on GitHub-hosted machines. Runner pods use no Docker daemon, Docker socket or privileged container.
 
 ## Deployment and secrets
 
@@ -37,7 +37,7 @@ the computer running it, with `PROBE_STORAGE` naming the target on both and `PRO
 
 The listener serves Prometheus metrics on port 8080 through a TCP NodePort at 30080. The CI VM's node exporter listens on TCP 9100. The router must allow these ports from k8s-main only.
 
-After the monitoring change merges, Flux enables the `ci-monitoring` component from `deployments/production/metrics/kustomization.yaml`. Verify both scrapes and alert rules in production before cutover.
+Flux enables the `ci-monitoring` component from `deployments/production/metrics/kustomization.yaml`. Verify both scrapes and alert rules in production before cutover.
 
 The component adds both vmagent scrapes and the `CIVMDown` and `CIRunnerListenerDown` alerts. Each alerts after five minutes without a scrape. `TargetDown` excludes these jobs to avoid duplicate incidents. GitHub keeps job logs.
 

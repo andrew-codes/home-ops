@@ -5,7 +5,7 @@ Ansible-driven configuration for the [Proxmox Backup Server](https://www.proxmox
 ## Prerequisites - not automated
 
 1. **The PBS install itself.** Follow the [official Proxmox Backup Server installation docs](https://pbs.proxmox.com/docs/installation.html) to get a host booted into a fresh PBS install, reachable over SSH. Nothing here can do this step; it needs the installer console.
-2. **The datastore.** Create the datastore named `main` by hand, on a local disk that the host mounts itself (`/etc/fstab`). The host is a VM on TrueNAS, so the NAS provides the disk underneath and PBS sees a local file system. This app never creates a datastore. If `main` does not exist, the play stops with a message.
+2. **The datastore.** Create the datastore named `main` by hand on a disk attached to the PBS VM. TrueNAS backs that disk, and the VM mounts it as a local file system. This app never creates a datastore. If `main` does not exist, the play stops with a message.
 3. **Populate the 1Password items this app reads from**, before the first deploy - see [Configuration](#configuration).
 4. **A key that signs in to the host.** `deploy` signs in with Andrew's key or firstmate's, never the password - see [Deploying](#deploying). On a fresh install, add Andrew's public key at the VM's console or with `ssh-copy-id`.
 5. **The host's SSH host key.** `scripts/bin/save-host-key pbs` shows it, asks you to compare it at the VM's console and saves it as `pbs/ssh-host-key`. Every target here signs in only to the machine that holds [the saved key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes). While that field is missing or empty, they use the older copy in `pbs-firstmate-ssh/host-key` when there is one, so a host that has the copy needs no step here.
@@ -214,7 +214,7 @@ Each run reads the last run of every datastore's garbage collection job (`/admin
 
 ## Storage
 
-Storage belongs to the host, not to this app. Datastore `main` lives on a local disk that `/etc/fstab` mounts, and the play never mounts, formats, chowns or moves anything. It reads the datastore list from PBS and adopts `main`. If `main` is missing, the play fails before it changes anything.
+Storage belongs to the host, not to this app. Datastore `main` lives on the PBS VM disk backed by TrueNAS. The play never mounts, formats, chowns or moves anything. It reads the datastore list from PBS and adopts `main`. If `main` is missing, the play fails before it changes anything.
 
 Every step below acts only when its object is missing, so a run never duplicates or overwrites what an admin set up:
 
@@ -226,7 +226,7 @@ Every step below acts only when its object is missing, so a run never duplicates
 | Verify job (`verify-main`) | no verify job has store `main`           | any verify job has store `main`, whatever its id |
 | GC schedule (`weekly`)     | the datastore has no `gc-schedule`       | the datastore has a `gc-schedule`                |
 
-Other datastores on the host (for example an S3-backed offsite datastore with a local cache) keep their settings, but the play's [retry timer](#garbage-collection-retry) starts a failed garbage collection on any of them. The [health collector](#backup-and-task-health) and the dashboard still cover every datastore that PBS lists.
+The [offsite datastore](#offsite-prune-job) uses S3-backed cloud storage and a local cache. The deploy play leaves the settings of other datastores alone. Its [retry timer](#garbage-collection-retry) retries a failed garbage collection on any datastore. The [health collector](#backup-and-task-health) and the dashboard still cover every datastore that PBS lists.
 
 The name of the adopted datastore is `pbs_datastore_name` in [`scripts/deploy.yml`](scripts/deploy.yml).
 
@@ -280,7 +280,7 @@ Every task either checks existing state before changing it (hostname, apt source
 
 The official PBS installation docs URL was fetched and confirmed live.
 
-**This playbook has never been run against the real host.** Verification here is `ansible-playbook --syntax-check`, the unit tests for the health script and the alert rules, `eslint` and `prettier` against the changed files, and a read-only look at the host: it runs PBS 4 on Debian trixie, has a local `main` datastore with jobs and an ACL already in place, no NFS mount, no enterprise source and no NUT. The storage tasks were also run against a stand-in `proxmox-backup-manager` that returns that state. They made no change, and they made the five expected changes against an empty one. A real run follows PR review: by hand, watched at a terminal.
+**This playbook has never been run against the real host.** Verification here is `ansible-playbook --syntax-check`, the unit tests for the health script and the alert rules, `eslint` and `prettier` against the changed files, and a read-only look at the host: it runs PBS 4 on Debian trixie, has `main` on its VM disk with jobs and an ACL already in place, no NFS mount, no enterprise source and no NUT. The storage tasks were also run against a stand-in `proxmox-backup-manager` that returns that state. They made no change, and they made the five expected changes against an empty one. A real run follows PR review: by hand, watched at a terminal.
 
 ## Nx targets
 

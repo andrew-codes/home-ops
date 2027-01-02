@@ -41,7 +41,7 @@ tests:
               instance: "node-exporter:9100"
             exp_annotations:
               summary: "Storage link down: node k8s-main has received nothing from the NAS for 3 minutes"
-              description: "The storage port (enp6s19) of node k8s-main received no packets for 3 minutes. Disks on the NAS stall and apps wait up to 60 minutes for them before they crash. Repair the port by hand within that time: in the Proxmox host's Shell, remove the storage NIC's PCI device, rescan the bus, put the NIC back into the storage bridge and check its speed. The commands are in deployments/base/alerting/README.md (Storage link) and in Confluence, Storage network (VLAN 20)."
+              description: "The storage port (enp6s19) of node k8s-main received no packets for 3 minutes. Disks on the NAS stall and apps wait up to 60 minutes for them before they crash. Repair the port by hand within that time: in the Proxmox host's Shell, remove the storage NIC's PCI device, rescan the bus, put the NIC back into the storage bridge and check its speed. The commands are in deployments/base/alerting/README.md (Storage link) and in Confluence, Storage network."
 
   # The intent of the 1 minute window with a 2 minute wait: a drop that the repair
   # (20 seconds by hand on 2026-12-21, under a minute by the automatic repair)
