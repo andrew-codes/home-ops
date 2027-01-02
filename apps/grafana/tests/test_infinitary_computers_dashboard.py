@@ -35,14 +35,14 @@ KINDS = ((), ("total",), ("used",), ("total", "used"))
 FREE = (70, 60, 50, 40)
 
 
-def write(store, cases, times, computer):
+def write(store, cases, times, computer, frees=FREE):
     """One series pair per case: at times[i], the figures that case has there."""
     lines = []
     for number, case in enumerate(cases):
         labels = {"computer": computer(number), "computer_id": str(number)}
         for name in ("total", "used"):
             points = [(t, SIZE if name == "total" else SIZE - free * GIB)
-                      for t, kind, free in zip(times, case, FREE) if name in kind]
+                      for t, kind, free in zip(times, case, frees) if name in kind]
             if points:
                 lines.append(json.dumps({"metric": {"__name__": f"infinitary_computer_disk_{name}_bytes", **labels},
                                          "values": [v for _, v in points],
@@ -64,28 +64,25 @@ class MissingReadings(unittest.TestCase):
     def test_a_days_bar_holds_only_pairs_read_in_that_new_york_day(self):
         (panel,) = [p for p in json.loads(DASHBOARD.read_text())["panels"]
                     if p["title"] == "Daily minimum free space"]
-        # The hourly step reaches each New York midnight, and maxDataPoints keeps Grafana from widening it.
+        # Only an hourly step reaches every New York midnight. maxDataPoints keeps Grafana from widening
+        # it for any range within the store's two years.
         self.assertEqual(panel["interval"], "1h")
-        self.assertLessEqual(30 * DAY / panel["maxDataPoints"], HOUR)
+        self.assertLessEqual(730 * DAY / panel["maxDataPoints"], HOUR)
         for number_of_midnight, midnight in enumerate(MIDNIGHTS):
-            # Readings as close as a millisecond before the midnight and on it. The last two share
-            # a 30-second slot, where a size and a used figure read apart must not make a pair.
-            times = [midnight + offset for offset in (-0.001, 0, 35, 50)]
+            # Readings as close as a millisecond before the midnight and on it. The last two are as
+            # close as the sender can make them, and the earlier one is the lower.
+            times = [midnight + offset for offset in (-0.001, 0, 32, 37)]
+            frees = (70, 60, 40, 50)
             prefix = f"day{number_of_midnight}-"
-            write(self.store, self.cases, times, lambda n: f"{prefix}{n}")
+            write(self.store, self.cases, times, lambda n: f"{prefix}{n}", frees)
             result = self.store.get("/api/v1/query_range",
                                     query=panel["targets"][0]["expr"].replace("$computer", f"{prefix}.*"),
                                     start=midnight - 2 * DAY, end=midnight + 2 * DAY, step=HOUR)
             found = {(s["metric"]["computer"], int(t)): float(v) / GIB for s in result for t, v in s["values"]}
             expected = {}
             for number, case in enumerate(self.cases):
-                slots = {}
-                for time, kind, free in zip(times, case, FREE):
-                    for name in kind:
-                        slots.setdefault(int(time // 30), {})[name] = (time, free)
-                for last in slots.values():
-                    if len(last) == 2 and last["total"][0] == last["used"][0]:
-                        time, free = last["used"]
+                for time, kind, free in zip(times, case, frees):
+                    if len(kind) == 2:
                         # A point covers the New York day that starts at it.
                         key = (f"{prefix}{number}", new_york_midnight(time))
                         expected[key] = min(expected.get(key, free), free)
