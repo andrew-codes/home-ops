@@ -437,6 +437,8 @@ describe("deploy", () => {
       " alerts@example.com\n",
       "backup.alerts+pve@mail.example.com",
       "~ops_1@a-b.example",
+      `alerts@${"a".repeat(63)}.example`,
+      `alerts@${"a.".repeat(123)}example`,
     ]
     const unusable = [
       missing,
@@ -452,6 +454,9 @@ describe("deploy", () => {
       "alerts@-mail.example.com",
       "alerts@mail-.example.com",
       "alerts@exam_ple.com",
+      `alerts@${"a".repeat(64)}.example`,
+      `alerts@example.${"a".repeat(64)}`,
+      `alerts@${"a.".repeat(124)}example`,
       ".alerts@example.com",
       "alerts.@example.com",
       "backup..alerts@example.com",

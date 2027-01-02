@@ -10,9 +10,10 @@ import { withOperatorIdentity } from "./operator-identity"
 
 // One address and nothing else: a mail target that reaches nobody would hide a failed backup.
 // Before the "@" it takes what Proxmox takes (EMAIL_RE in its PVE::ParseUtils), less a leading "-".
-const domainLabel = "[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+// After it stands a DNS name: labels of 63 characters at most, 253 in all.
+const domainLabel = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 const emailPattern = new RegExp(
-  `^[\\w+~][\\w+~-]*(?:\\.[\\w+~-]+)*@(?:${domainLabel}\\.)+${domainLabel}$`,
+  `^[\\w+~][\\w+~-]*(?:\\.[\\w+~-]+)*@(?=.{1,253}$)(?:${domainLabel}\\.)+${domainLabel}$`,
   "i",
 )
 
