@@ -5,7 +5,7 @@ Ansible-driven configuration for the [Proxmox Backup Server](https://www.proxmox
 ## Prerequisites - not automated
 
 1. **The PBS install itself.** Follow the [official Proxmox Backup Server installation docs](https://pbs.proxmox.com/docs/installation.html) to get a host booted into a fresh PBS install, reachable over SSH. Nothing here can do this step; it needs the installer console.
-2. **The datastore.** Create the datastore named `main` by hand on a disk attached to the PBS VM. TrueNAS backs that disk, and the VM mounts it as a local file system. This app never creates a datastore. If `main` does not exist, the play stops with a message.
+2. **The datastore.** Configure the PBS VM to mount its TrueNAS-backed disk at boot in `/etc/fstab`. Mount the disk before creating the `main` datastore by hand. This app never creates a datastore. If `main` does not exist, the play stops with a message.
 3. **Populate the 1Password items this app reads from**, before the first deploy - see [Configuration](#configuration).
 4. **A key that signs in to the host.** `deploy` signs in with Andrew's key or firstmate's, never the password - see [Deploying](#deploying). On a fresh install, add Andrew's public key at the VM's console or with `ssh-copy-id`.
 5. **The host's SSH host key.** `scripts/bin/save-host-key pbs` shows it, asks you to compare it at the VM's console and saves it as `pbs/ssh-host-key`. Every target here signs in only to the machine that holds [the saved key](../../scripts/bin/home-ops-jobs.md#after-a-machines-host-key-changes). While that field is missing or empty, they use the older copy in `pbs-firstmate-ssh/host-key` when there is one, so a host that has the copy needs no step here.
