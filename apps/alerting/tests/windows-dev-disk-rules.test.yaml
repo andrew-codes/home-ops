@@ -21,7 +21,8 @@ tests:
       - eval_time: 61m
         alertname: WindowsDevDiskSpaceLow
         exp_alerts:
-          - exp_labels: { severity: warning, computer: windows-dev, computer_id: w }
+          - exp_labels:
+              { severity: warning, computer: windows-dev, computer_id: w }
             exp_annotations:
               summary: "windows-dev has under 100 GiB free on C: - check what holds the space"
               description: "windows-dev's C: drive has 76GiB free and has been under 100 GiB for an hour. Check what holds the space. If it is below 80 GiB on two days in one week, ask home-ops to check a 100 GiB expansion of the disk; the Daily minimum free space panel shows each day's lowest."
@@ -91,7 +92,8 @@ tests:
       - eval_time: 130m
         alertname: WindowsDevDiskSpaceLow
         exp_alerts:
-          - exp_labels: { severity: warning, computer: windows-dev, computer_id: w }
+          - exp_labels:
+              { severity: warning, computer: windows-dev, computer_id: w }
             exp_annotations:
               summary: "windows-dev has under 100 GiB free on C: - check what holds the space"
               description: "windows-dev's C: drive has 76GiB free and has been under 100 GiB for an hour. Check what holds the space. If it is below 80 GiB on two days in one week, ask home-ops to check a 100 GiB expansion of the disk; the Daily minimum free space panel shows each day's lowest."
