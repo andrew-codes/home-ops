@@ -34,7 +34,7 @@ DEPLOY = APP / "src" / "deploy"
 ANSIBLE = shutil.which("ansible-playbook")
 
 # vars/pve-next.yml as it stood before the node profiles, less the failure mail address, which
-# scripts/deploy.ts now reads from 1Password, then the four per-node switches
+# scripts/deploy.ts now reads from 1Password, then the two per-node switches
 # pve-next's profile turns on. A new key or a changed value in either file fails this.
 PVE_NEXT_VARS = {
     "pve_minimum_series": "9.3",

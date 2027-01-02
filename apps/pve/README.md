@@ -1451,6 +1451,8 @@ missing - it does not silently skip a step.
   deploy ended by `kill -9` leaves that segment until the computer restarts.
 - Every task that carries a password (`pvesm add` and `set` with the ISO and PBS passwords,
   the NUT config) has `no_log: true`. A test checks the tasks in `tasks/` that name a password in an expression.
+- The tasks that read or send the address in `pve-next/notify-email` have `no_log: true` too. When `pvesh` fails
+  there, the play shows its exit code and its error text with every mail address hidden.
 - `withOperatorIdentity` hands each play the SSH variables (`ansible_ssh_common_args` and the Ansible
   settings that keep commands and transfers on one connection) for the one operator key that logs in
   to root on its own fresh connection, or the password while no key works yet, so a

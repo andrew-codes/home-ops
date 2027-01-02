@@ -426,18 +426,105 @@ describe("deploy", () => {
     expect(JSON.stringify(vars)).not.toContain("backup-alerts@example.com")
   })
 
-  it.each(["", "backup-alerts", "one@example.com, two@example.com"])(
-    "stops before any host contact when the saved failure mail address is %j",
-    async (saved) => {
-      await expect(
-        deploy(configuration({ "pve-next/notify-email": saved })),
-      ).rejects.toThrow(
-        "The notify-email field of the pve-next item is not a single email address.",
-      )
-      expect(identity).not.toHaveBeenCalled()
-      expect(run).not.toHaveBeenCalled()
-    },
-  )
+  // The rule: while the address that backup failures are mailed to is missing, or is not one email
+  // address, a pve-next deploy stops before it contacts a host. A deploy of another node neither
+  // needs nor reads the address. Every node selection runs with every kind of saved value.
+  describe("the failure mail address is checked before any host contact", () => {
+    const field = "pve-next/notify-email"
+    const missing = new Error(`no value for ${field}`)
+    const usable = [
+      "alerts@example.com",
+      " alerts@example.com\n",
+      "backup.alerts+pve@mail.example.com",
+      "~ops_1@a-b.example",
+    ]
+    const unusable = [
+      missing,
+      "",
+      " \n",
+      "alerts",
+      "alerts@",
+      "@example.com",
+      "alerts@example",
+      "alerts@example..com",
+      "alerts@.example.com",
+      "alerts@example.com.",
+      "alerts@-mail.example.com",
+      "alerts@mail-.example.com",
+      "alerts@exam_ple.com",
+      ".alerts@example.com",
+      "alerts.@example.com",
+      "backup..alerts@example.com",
+      "-alerts@example.com",
+      "$HOME@example.com",
+      "alerts@example.com@example.com",
+      "Alerts <alerts@example.com>",
+      "one@example.com,two@example.com",
+      "one@example.com, two@example.com",
+      "one@example.com;two@example.com",
+      "one@example.com two@example.com",
+      "one@example.com\ntwo@example.com",
+    ]
+    const nodes = [undefined, "pve-next", "pve-node-2"]
+    const cases = nodes.flatMap((node) => [
+      ...usable.map((saved) => ({ node, saved, isUsable: true })),
+      ...unusable.map((saved) => ({ node, saved, isUsable: false })),
+    ])
+
+    it.each(cases)(
+      "PVE_NODE $node with the saved value $saved",
+      async ({ node, saved, isUsable }) => {
+        if (node) process.env.PVE_NODE = node
+        const events: string[] = []
+        const api = configuration()
+        const get = jest.mocked(api.get).getMockImplementation()!
+        jest.mocked(api.get).mockImplementation((async (name: string) => {
+          if (name !== field) return get(name as never)
+          events.push("read")
+          if (saved instanceof Error) throw saved
+          return saved
+        }) as never)
+        const logIn = identity.getMockImplementation()!
+        identity.mockImplementation(((...args: Parameters<typeof logIn>) => {
+          events.push("host contact")
+          return logIn(...args)
+        }) as never)
+        run.mockImplementation((async () => {
+          events.push("play")
+        }) as never)
+
+        const outcome = await deploy(api).then(
+          () => "deployed",
+          (error: Error) => error.message,
+        )
+
+        if (node === "pve-node-2") {
+          expect([outcome, ...events]).toEqual([
+            "deployed",
+            "host contact",
+            "play",
+          ])
+        } else if (isUsable) {
+          expect([outcome, ...events]).toEqual([
+            "deployed",
+            "read",
+            "host contact",
+            "play",
+          ])
+          expect(run.mock.calls[0][4]).toMatchObject({
+            backup_notify_email: String(saved).trim(),
+          })
+        } else {
+          expect([outcome, ...events]).toEqual([
+            saved === missing
+              ? missing.message
+              : "The notify-email field of the pve-next item is not a single email address.",
+            "read",
+          ])
+        }
+      },
+    )
+  })
 
   it("neither reads nor passes the ISO and PBS credentials or the failure mail address for a node, which skips every task that uses them", async () => {
     process.env.PVE_NODE = "pve-node-2"

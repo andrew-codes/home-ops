@@ -8,9 +8,13 @@ import path from "path"
 import { defaultNode, resolveNode } from "./node"
 import { withOperatorIdentity } from "./operator-identity"
 
-// One address and nothing else: the play hands it to Proxmox as it is, and a mail target that
-// reaches nobody would hide a failed backup.
-const emailPattern = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/
+// One address and nothing else: a mail target that reaches nobody would hide a failed backup.
+// Before the "@" it takes what Proxmox takes (EMAIL_RE in its PVE::ParseUtils), less a leading "-".
+const domainLabel = "[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+const emailPattern = new RegExp(
+  `^[\\w+~][\\w+~-]*(?:\\.[\\w+~-]+)*@(?:${domainLabel}\\.)+${domainLabel}$`,
+  "i",
+)
 
 const backupNotifyEmail = async (
   configurationApi: ConfigurationApi<Configuration>,

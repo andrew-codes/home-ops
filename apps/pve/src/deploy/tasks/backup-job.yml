@@ -14,6 +14,10 @@
 # repo holds no SMTP relay settings, so the relay is not configured here; see
 # README.md#backup-job. Run after storage-pbs.yml, which creates the storage the job
 # writes to.
+#
+# A mail address is private. Every task that reads or sends one has no_log, and a
+# failure of pvesh shows its error with each word that holds an "@" hidden: pvesh can
+# also name an address that is stored on the host and not in 1Password.
 - name: Read the notification targets
   ansible.builtin.command:
     argv:
@@ -25,7 +29,17 @@
         json,
       ]
   register: backup_notify_targets
+  failed_when: false
   changed_when: false
+  no_log: true
+
+- name: Stop with a safe message when pvesh cannot read the notification targets
+  ansible.builtin.fail:
+    msg: >-
+      pvesh cannot read the notification targets (exit code {{ backup_notify_targets.rc }}).
+      pvesh said: {{ (backup_notify_targets.stderr ~ ' ' ~ backup_notify_targets.stdout)
+                     | regex_replace('\S*@\S*', '***') | redact }}
+  when: backup_notify_targets.rc != 0
 
 - name: Create the failure mail target
   ansible.builtin.command:
@@ -39,7 +53,13 @@
       - "{{ backup_notify_email }}"
       - --comment
       - "Backup failures, managed by apps/pve"
+    # The address is sent as it is saved: a "$" in it is not a variable of the host.
+    expand_argument_vars: false
   when: backup_notify_target not in (backup_notify_targets.stdout | from_json | map(attribute='name') | list)
+  register: backup_notify_create
+  failed_when: false
+  changed_when: backup_notify_create.rc == 0
+  no_log: true
 
 - name: Reconcile the failure mail target if it drifted
   ansible.builtin.command:
@@ -51,6 +71,7 @@
       - "{{ backup_notify_email }}"
       - --disable
       - "0"
+    expand_argument_vars: false
   when:
     - backup_notify_target in (backup_notify_targets.stdout | from_json | map(attribute='name') | list)
     - >-
@@ -58,6 +79,23 @@
        | selectattr('name', 'equalto', backup_notify_target) | list | first).mailto | default([]) != [backup_notify_email]
       or ((backup_notify_targets.stdout | from_json
            | selectattr('name', 'equalto', backup_notify_target) | list | first).disable | default(false) | bool)
+  register: backup_notify_set
+  failed_when: false
+  changed_when: backup_notify_set.rc == 0
+  no_log: true
+
+- name: Stop with a safe message when pvesh cannot save the failure mail target
+  ansible.builtin.fail:
+    msg: >-
+      pvesh cannot save the failure mail target {{ backup_notify_target }} (exit code {{ backup_notify_write.rc }}).
+      pvesh said: {{ (backup_notify_write.stderr ~ ' ' ~ backup_notify_write.stdout)
+                     | regex_replace('\S*@\S*', '***') | redact }}
+  vars:
+    # Only one of the two runs.
+    backup_notify_write: "{{ backup_notify_set if backup_notify_create is skipped else backup_notify_create }}"
+  when:
+    - backup_notify_write is not skipped
+    - backup_notify_write.rc != 0
 
 - name: Read the notification matchers
   ansible.builtin.command:
