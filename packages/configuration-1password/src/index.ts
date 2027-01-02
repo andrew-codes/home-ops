@@ -249,6 +249,8 @@ const secretNames = [
   // entries; guests still get proxmox/ssh-key/public, nameserver and vm-template-id.
   "pve-next/host",
   "pve-next/password",
+  // The address apps/pve mails backup failures to. It is kept in 1Password because this repository is public.
+  "pve-next/notify-email",
   // The verified public host key of pve-next, read at its console, and of the second node below.
   "pve-next/ssh-host-key",
   "proxmox-ssh-key/public",

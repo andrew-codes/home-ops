@@ -69,6 +69,7 @@ sys.exit(answer.get("rc", 0))
 """
 
 SECRET = "s3cret pass'word"
+NOTIFY_EMAIL = "backup-alerts@example.com"
 
 # Stand-in interpreter. Without pipelining, Ansible writes a module and its arguments to
 # a temporary file, copies it to the host and runs `python <file>` there; this keeps a
@@ -1014,11 +1015,11 @@ class PlaybookTaskTests(unittest.TestCase):
         self.answer("pvesh get /cluster/notifications/endpoints/sendmail", "[]")
         self.answer("pvesh get /cluster/notifications/matchers", "[]")
         self.answer("pvesh get /cluster/backup", "[]")
-        result = self.run_tasks("backup-job.yml")
+        result = self.run_tasks("backup-job.yml", {"backup_notify_email": NOTIFY_EMAIL})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         writes = {c[2]: c for c in self.writes()}
         target = writes["/cluster/notifications/endpoints/sendmail"]
-        self.assertEqual(target[target.index("--mailto") + 1], "notify@smith-simms.family")
+        self.assertEqual(target[target.index("--mailto") + 1], NOTIFY_EMAIL)
         matcher = writes["/cluster/notifications/matchers"]
         self.assertEqual(matcher[matcher.index("--match-severity") + 1], "error")
         self.assertEqual(matcher[matcher.index("--match-field") + 1], "exact:type=vzdump")
@@ -1040,7 +1041,7 @@ class PlaybookTaskTests(unittest.TestCase):
     def converged_answers(self):
         self.answer(
             "pvesh get /cluster/notifications/endpoints/sendmail",
-            json.dumps([{"name": "backup-failures-mail", "mailto": ["notify@smith-simms.family"]}]),
+            json.dumps([{"name": "backup-failures-mail", "mailto": [NOTIFY_EMAIL]}]),
         )
         self.answer(
             "pvesh get /cluster/notifications/matchers",
@@ -1081,7 +1082,7 @@ class PlaybookTaskTests(unittest.TestCase):
         matchers = json.loads(self.answers["pvesh get /cluster/notifications/matchers"]["stdout"])
         matchers[0] = {"name": "default-matcher", "mode": "all", "target": ["mail-to-root"]}
         self.answer("pvesh get /cluster/notifications/matchers", json.dumps(matchers))
-        result = self.run_tasks("backup-job.yml")
+        result = self.run_tasks("backup-job.yml", {"backup_notify_email": NOTIFY_EMAIL})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(
             self.writes(),
@@ -1090,17 +1091,71 @@ class PlaybookTaskTests(unittest.TestCase):
 
     def test_backup_job_second_run_changes_nothing(self):
         self.converged_answers()
-        result = self.run_tasks("backup-job.yml")
+        result = self.run_tasks("backup-job.yml", {"backup_notify_email": NOTIFY_EMAIL})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self.writes(), [])
         self.assertIn("changed=0", result.stdout)
+
+    NOTIFY_TARGETS = "/cluster/notifications/endpoints/sendmail"
+    # An address on the host that the deploy does not know, so it cannot hide it by its value.
+    STORED_EMAIL = "typed-by-hand@example.net"
+
+    def stored_target(self):
+        return json.dumps([{"name": "backup-failures-mail", "mailto": [self.STORED_EMAIL]}])
+
+    def test_failure_mail_address_is_sent_as_saved_and_never_printed(self):
+        email = "$HOME+backup-alerts@example.com"
+        self.env["ANSIBLE_VERBOSITY"] = "3"
+        for stored, write in (
+            ("[]", ["create", self.NOTIFY_TARGETS]),
+            (self.stored_target(), ["set", f"{self.NOTIFY_TARGETS}/backup-failures-mail"]),
+        ):
+            with self.subTest(write=write):
+                self.converged_answers()
+                self.answer(f"pvesh get {self.NOTIFY_TARGETS}", stored)
+                result = self.run_tasks("backup-job.yml", {"backup_notify_email": email})
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 0, output)
+                self.assertIn("changed=1", output)
+                (target,) = self.writes()
+                self.assertEqual(target[1:3], write)
+                self.assertEqual(target[target.index("--mailto") + 1], email)
+                self.assertNotIn("backup-alerts@example.com", output)
+                self.assertNotIn(self.STORED_EMAIL, output)
+
+    def test_a_failed_failure_mail_command_shows_the_pvesh_error_without_an_address(self):
+        self.env["ANSIBLE_VERBOSITY"] = "3"
+        for command, stored in (
+            (f"get {self.NOTIFY_TARGETS}", None),
+            (f"create {self.NOTIFY_TARGETS}", "[]"),
+            (f"set {self.NOTIFY_TARGETS}/backup-failures-mail", self.stored_target()),
+        ):
+            with self.subTest(failing=command):
+                self.answers = {}
+                self.converged_answers()
+                if stored:
+                    self.answer(f"pvesh get {self.NOTIFY_TARGETS}", stored)
+                self.answer(
+                    f"pvesh {command}",
+                    json.dumps({"mailto": [self.STORED_EMAIL]}),
+                    rc=25,
+                    stderr=f"400 Parameter verification failed.\nmailto: '{NOTIFY_EMAIL}' is not valid\n",
+                )
+                result = self.run_tasks("backup-job.yml", {"backup_notify_email": NOTIFY_EMAIL})
+                output = result.stdout + result.stderr
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("exit code 25", output)
+                self.assertIn("400 Parameter verification failed. mailto: *** is not valid", output)
+                self.assertNotIn(NOTIFY_EMAIL, output)
+                self.assertNotIn(self.STORED_EMAIL, output)
+                self.assertEqual(self.calls()[-1][1:3], command.split())  # nothing runs after it
 
     def test_backup_job_that_drifted_is_put_back(self):
         self.converged_answers()
         jobs = json.loads(self.answers["pvesh get /cluster/backup"]["stdout"])
         jobs[0].update(schedule="03:00", enabled=0, mode="stop")
         self.answer("pvesh get /cluster/backup", json.dumps(jobs))
-        result = self.run_tasks("backup-job.yml")
+        result = self.run_tasks("backup-job.yml", {"backup_notify_email": NOTIFY_EMAIL})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         (write,) = self.writes()
         self.assertEqual(write[1:3], ["set", "/cluster/backup/daily-pbs"])
@@ -1112,7 +1167,7 @@ class PlaybookTaskTests(unittest.TestCase):
         jobs = json.loads(self.answers["pvesh get /cluster/backup"]["stdout"])
         del jobs[0]["exclude"]
         self.answer("pvesh get /cluster/backup", json.dumps(jobs))
-        result = self.run_tasks("backup-job.yml")
+        result = self.run_tasks("backup-job.yml", {"backup_notify_email": NOTIFY_EMAIL})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         (write,) = self.writes()
         self.assertEqual(write[1:3], ["set", "/cluster/backup/daily-pbs"])
@@ -1124,7 +1179,7 @@ class PlaybookTaskTests(unittest.TestCase):
         jobs = json.loads(self.answers["pvesh get /cluster/backup"]["stdout"])
         jobs[0]["comment"] = "Every guest to PBS, managed by apps/pve"
         self.answer("pvesh get /cluster/backup", json.dumps(jobs))
-        result = self.run_tasks("backup-job.yml")
+        result = self.run_tasks("backup-job.yml", {"backup_notify_email": NOTIFY_EMAIL})
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         (write,) = self.writes()
         self.assertEqual(

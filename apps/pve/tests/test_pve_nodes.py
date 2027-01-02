@@ -4,11 +4,12 @@ Intent (the captain's words, HOO-529 part multi-node-deploy): apps/pve deploys a
 and without PVE_NODE every target behaves as today for pve-next; GPU passthrough, the storage
 bridge and the storage port guard are settings only pve-next has; the cluster-wide objects
 (nas-iso, pbs-nas, daily-pbs, the failure mail target and matcher) stay pve-next's; tests show
-pve-next's resolved variables and task list unchanged and a node without the GPU setting
-skipping the GPU steps.
+pve-next's resolved variables and task list as they are kept here and a node without the GPU
+setting skipping the GPU steps.
 
-The task lists in fixtures/pve-next-task-lists.json were listed from the playbooks before the
-node profiles existed, so they are the expected value, not something this change computes.
+fixtures/pve-next-task-lists.json is the kept baseline of pve-next's task lists. It was listed
+before the node profiles existed, and a change that adds, renames or removes a task of pve-next
+edits it by hand, so it is the expected value and never something a test computes.
 Needs `ansible-playbook`.
 """
 
@@ -33,7 +34,8 @@ APP = pathlib.Path(__file__).resolve().parent.parent
 DEPLOY = APP / "src" / "deploy"
 ANSIBLE = shutil.which("ansible-playbook")
 
-# vars/pve-next.yml as it stood before the node profiles, then the four per-node switches
+# vars/pve-next.yml as it stood before the node profiles, less the failure mail address, which
+# scripts/deploy.ts now reads from 1Password, then the two per-node switches
 # pve-next's profile turns on. A new key or a changed value in either file fails this.
 PVE_NEXT_VARS = {
     "pve_minimum_series": "9.3",
@@ -49,7 +51,6 @@ PVE_NEXT_VARS = {
     "backup_job_schedule": "21:00",
     "backup_job_comment": "Every guest but the CI machines to PBS, managed by apps/pve",
     "backup_exclude_vmids": "30200,30400",
-    "backup_notify_email": "notify@smith-simms.family",
     "backup_notify_target": "backup-failures-mail",
     "backup_notify_matcher": "backup-failures",
     "observability_syslog_port": 30514,
@@ -166,7 +167,7 @@ class PveNextKeepsItsSettingsTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn(json.dumps(expected).replace(" ", ""), result.stdout.replace(" ", ""))
 
-    def test_pve_next_lists_the_same_tasks_as_before_the_profiles(self):
+    def test_pve_next_lists_the_tasks_of_the_kept_baseline(self):
         expected = json.loads((pathlib.Path(__file__).parent / "fixtures" / "pve-next-task-lists.json").read_text())
         for playbook, tasks in expected.items():
             with tempfile.TemporaryDirectory() as tmp:

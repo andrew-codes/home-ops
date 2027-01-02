@@ -8,6 +8,28 @@ import path from "path"
 import { defaultNode, resolveNode } from "./node"
 import { withOperatorIdentity } from "./operator-identity"
 
+// One address and nothing else: a mail target that reaches nobody would hide a failed backup.
+// Before the "@" it takes what Proxmox takes (EMAIL_RE in its PVE::ParseUtils), less a leading "-".
+// After it stands a DNS name, each label 63 characters at most. SMTP carries a mailbox of
+// 254 characters at most, 64 of them before the "@".
+const domainLabel = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+const emailPattern = new RegExp(
+  `^(?!.{255})(?![^@]{65})[\\w+~][\\w+~-]*(?:\\.[\\w+~-]+)*@(?:${domainLabel}\\.)+${domainLabel}$`,
+  "i",
+)
+
+const backupNotifyEmail = async (
+  configurationApi: ConfigurationApi<Configuration>,
+): Promise<string> => {
+  const email = (await configurationApi.get("pve-next/notify-email")).trim()
+  if (!emailPattern.test(email)) {
+    throw new Error(
+      "The notify-email field of the pve-next item is not a single email address.",
+    )
+  }
+  return email
+}
+
 /**
  * Sets up pve-next, or with PVE_NODE the node of that 1Password item (see node.ts). The passwords are read from 1Password here and reach
  * ansible-playbook in its environment (see runPlaybook's secretVars), so they are
@@ -54,6 +76,7 @@ const run = async (
               "pve-next-iso/password",
             ),
             pbs_password: await configurationApi.get("pbs/backup-password"),
+            backup_notify_email: await backupNotifyEmail(configurationApi),
           },
         }
       : { vars: {}, secretVars: {} }

@@ -578,7 +578,7 @@ only when it differs, so a second run changes nothing.
 | Object  | Id                     | Setting                                                                                                                 |
 | ------- | ---------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | Job     | `daily-pbs`            | schedule `21:00` daily, selection mode all guests less the excluded guests, mode `snapshot`, enabled, storage `pbs-nas` |
-| Target  | `backup-failures-mail` | a `sendmail` target that mails your address (`src/deploy/vars/pve-next.yml`)                                            |
+| Target  | `backup-failures-mail` | a `sendmail` target that mails the address in `pve-next/notify-email`                                                   |
 | Matcher | `backup-failures`      | field `type` is `vzdump` and severity is `error`, sent to `backup-failures-mail`                                        |
 
 The job on the host changes at the next `deploy` of pve-next.
@@ -1412,6 +1412,7 @@ secret `item/field` is the field `field` of the item `item`.
 | -------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `pve-next`           | `host`                | The DNS name or DHCP address the deploy connects to. Not an address this automation sets.                                                                                                                                                                                                                                                                                                  |
 | `pve-next`           | `password`            | The root password chosen in the installer. Read at run time, handed to `ansible-playbook` in its environment, never logged.                                                                                                                                                                                                                                                                |
+| `pve-next`           | `notify-email`        | The one address that backup failures are mailed to. `deploy` stops before it contacts pve-next while it is missing or is not a single address.                                                                                                                                                                                                                                             |
 | `pve-next-iso`       | `share`               | The SMB share name of the TrueNAS `isos` dataset.                                                                                                                                                                                                                                                                                                                                          |
 | `pve-next-iso`       | `username`            | The TrueNAS SMB account for that share.                                                                                                                                                                                                                                                                                                                                                    |
 | `pve-next-iso`       | `password`            | Its password.                                                                                                                                                                                                                                                                                                                                                                              |
@@ -1450,6 +1451,8 @@ missing - it does not silently skip a step.
   deploy ended by `kill -9` leaves that segment until the computer restarts.
 - Every task that carries a password (`pvesm add` and `set` with the ISO and PBS passwords,
   the NUT config) has `no_log: true`. A test checks the tasks in `tasks/` that name a password in an expression.
+- The tasks that read or send the address in `pve-next/notify-email` have `no_log: true` too. When `pvesh` fails
+  there, the play shows its exit code and its error text with every mail address hidden.
 - `withOperatorIdentity` hands each play the SSH variables (`ansible_ssh_common_args` and the Ansible
   settings that keep commands and transfers on one connection) for the one operator key that logs in
   to root on its own fresh connection, or the password while no key works yet, so a
