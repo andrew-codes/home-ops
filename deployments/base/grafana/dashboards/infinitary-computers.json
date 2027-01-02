@@ -1351,7 +1351,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "min by (computer) (min_over_time(((last_over_time(infinitary_computer_disk_total_bytes{computer=~\"$computer\"}[30s]) - last_over_time(infinitary_computer_disk_used_bytes{computer=~\"$computer\"}[30s])) and (tlast_over_time(infinitary_computer_disk_total_bytes{computer=~\"$computer\"}[30s]) == tlast_over_time(infinitary_computer_disk_used_bytes{computer=~\"$computer\"}[30s])))[1d:30s] offset -1d))",
+          "expr": "min by (computer) (min_over_time((last_over_time(infinitary_computer_disk_total_bytes{computer=~\"$computer\"}[30s]) - last_over_time(infinitary_computer_disk_used_bytes{computer=~\"$computer\"}[30s]))[1d:30s] offset -1d))",
           "refId": "A",
           "instant": false,
           "range": true,
