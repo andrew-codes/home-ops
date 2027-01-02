@@ -104,7 +104,7 @@ tests:
     alert_rule_test:
       - { eval_time: 90m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }
 
-  # Fires at 60m. Readings stop from 90m to 135m, as in the nightly update, then return low:
+  # Fires once the hour is up. Readings stop from 90m to 135m, as in the nightly update, then return low:
   # the alert holds. Space comes back at 160m and it clears an hour later.
   - name: a firing alert holds through the nightly gap and clears after the space returns
     interval: 1m

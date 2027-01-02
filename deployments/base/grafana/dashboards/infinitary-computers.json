@@ -1342,7 +1342,8 @@
         "type": "prometheus",
         "uid": "${datasource}"
       },
-      "interval": "1d",
+      "interval": "1h",
+      "maxDataPoints": 1000,
       "timeFrom": "30d",
       "targets": [
         {
@@ -1351,7 +1352,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "min by (computer) (min_over_time((last_over_time(infinitary_computer_disk_total_bytes{computer=~\"$computer\"}[30s]) - last_over_time(infinitary_computer_disk_used_bytes{computer=~\"$computer\"}[30s]))[1d:30s] offset -1d))",
+          "expr": "WITH (\n  total = infinitary_computer_disk_total_bytes{computer=~\"$computer\"},\n  used = infinitary_computer_disk_used_bytes{computer=~\"$computer\"},\n  # A size and a used figure read together, in the 30 seconds before each point.\n  pair = (last_over_time(total[30s] offset 1ms) - last_over_time(used[30s] offset 1ms))\n    and (tlast_over_time(total[30s] offset 1ms) == tlast_over_time(used[30s] offset 1ms)),\n  ny = timezone_offset(\"America/New_York\"),\n  midnight = (time() + ny) % 86400 == 0,\n  # How far the clock moves in the day that starts at this point.\n  moved = (timezone_offset(\"America/New_York\") offset -12h) - ny\n)\nmin by (computer) (\n  (min_over_time(pair[23h:30s] offset -23h) and on() (midnight and moved == 3600))\n  or (min_over_time(pair[24h:30s] offset -24h) and on() (midnight and moved == 0))\n  or (min_over_time(pair[25h:30s] offset -25h) and on() (midnight and moved == -3600))\n)",
           "refId": "A",
           "instant": false,
           "range": true,
@@ -1369,6 +1370,7 @@
           "custom": {
             "drawStyle": "bars",
             "barAlignment": 1,
+            "insertNulls": 2592000000,
             "lineWidth": 1,
             "fillOpacity": 70,
             "showPoints": "never",
