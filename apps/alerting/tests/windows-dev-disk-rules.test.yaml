@@ -24,8 +24,8 @@ tests:
           - exp_labels:
               { severity: warning, computer: windows-dev, computer_id: w }
             exp_annotations:
-              summary: "windows-dev has under 100 GiB free on C: - check what holds the space"
-              description: "windows-dev's C: drive has 76GiB free and has been under 100 GiB for an hour. Check what holds the space. If it is below 80 GiB on two days in one week, ask home-ops to check a 100 GiB expansion of the disk; the Daily minimum free space panel shows each day's lowest."
+              summary: "windows-dev last read under 100 GiB free on C: - check what holds the space"
+              description: "When last read low, windows-dev's C: drive had 76GiB free, after staying under 100 GiB for an hour. Check what holds the space. If it reads below 80 GiB on two days in one week, ask home-ops to check a 100 GiB expansion of the disk; the Daily minimum free space panel shows each day's lowest."
               dashboard_url: https://grafana.smith-simms.family/d/infinitary-computers/infinitary-computers
 
   # Exactly 100 GiB is not under it, and another computer's disk is not this alert's.
@@ -79,6 +79,30 @@ tests:
       - { eval_time: 90m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }
       - { eval_time: 119m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }
 
+  # The last reading is 2 minutes old when the hour ends, so the hour is not complete.
+  - name: readings that stop just before the hour do not complete the wait
+    interval: 1m
+    input_series:
+      - series: 'infinitary_computer_disk_total_bytes{computer="windows-dev",computer_id="w"}'
+        values: "429496729600x58 _x60"
+      - series: 'infinitary_computer_disk_used_bytes{computer="windows-dev",computer_id="w"}'
+        values: "347892350976x58 _x60"
+    alert_rule_test:
+      - { eval_time: 60m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }
+      - { eval_time: 61m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }
+      - { eval_time: 63m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }
+
+  # A size and a used figure that were never read together are not a reading.
+  - name: figures read in different minutes never make a pair
+    interval: 1m
+    input_series:
+      - series: 'infinitary_computer_disk_total_bytes{computer="windows-dev",computer_id="w"}'
+        values: "429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _ 429496729600 _"
+      - series: 'infinitary_computer_disk_used_bytes{computer="windows-dev",computer_id="w"}'
+        values: "_ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976 _ 347892350976"
+    alert_rule_test:
+      - { eval_time: 90m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }
+
   # Fires at 60m. Readings stop from 90m to 135m, as in the nightly update, then return low:
   # the alert holds. Space comes back at 160m and it clears an hour later.
   - name: a firing alert holds through the nightly gap and clears after the space returns
@@ -95,7 +119,7 @@ tests:
           - exp_labels:
               { severity: warning, computer: windows-dev, computer_id: w }
             exp_annotations:
-              summary: "windows-dev has under 100 GiB free on C: - check what holds the space"
-              description: "windows-dev's C: drive has 76GiB free and has been under 100 GiB for an hour. Check what holds the space. If it is below 80 GiB on two days in one week, ask home-ops to check a 100 GiB expansion of the disk; the Daily minimum free space panel shows each day's lowest."
+              summary: "windows-dev last read under 100 GiB free on C: - check what holds the space"
+              description: "When last read low, windows-dev's C: drive had 76GiB free, after staying under 100 GiB for an hour. Check what holds the space. If it reads below 80 GiB on two days in one week, ask home-ops to check a 100 GiB expansion of the disk; the Daily minimum free space panel shows each day's lowest."
               dashboard_url: https://grafana.smith-simms.family/d/infinitary-computers/infinitary-computers
       - { eval_time: 230m, alertname: WindowsDevDiskSpaceLow, exp_alerts: [] }

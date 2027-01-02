@@ -14,6 +14,7 @@
         "{workspaceRoot}/deployments/base/grafana/dashboards/pve.json",
         "{workspaceRoot}/deployments/base/grafana/dashboards/velero.json",
         "{workspaceRoot}/deployments/base/grafana/dashboards/wan.json",
+        "{workspaceRoot}/deployments/production/alerting/windows-dev-disk-vmrules.yaml",
         "{workspaceRoot}/deployments/base/metrics/vmsingle.yaml",
         "{workspaceRoot}/deployments/base/metrics/helm-release.yaml"
       ],

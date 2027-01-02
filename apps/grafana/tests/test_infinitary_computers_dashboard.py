@@ -1,7 +1,13 @@
-"""Runs the Infinitary computers dashboard's daily minimum free space query in VictoriaMetrics.
-Needs docker. The dashboard's other panels are checked in resources/firstmate-vm."""
+"""A missing reading is never a reading: checks, in VictoriaMetrics, the queries of the Infinitary
+computers dashboard's daily minimum free space panel and of the windows-dev disk alert.
+Needs docker. The dashboard's other panels are checked in resources/firstmate-vm.
 
+Each check runs every way four readings can be there: nothing, the size only, the used figure
+only, or both."""
+
+import itertools
 import json
+import re
 import unittest
 import urllib.request
 from pathlib import Path
@@ -11,41 +17,83 @@ from victoria_metrics import VictoriaMetrics
 
 leftovers.begin()
 
-DASHBOARD = Path(__file__).resolve().parents[3] / "deployments/base/grafana/dashboards/infinitary-computers.json"
+ROOT = Path(__file__).resolve().parents[3]
+DASHBOARD = ROOT / "deployments/base/grafana/dashboards/infinitary-computers.json"
+RULE = ROOT / "deployments/production/alerting/windows-dev-disk-vmrules.yaml"
 GIB = 1024 ** 3
 DAY = 86400
+# A midnight. The store does not care whose: Grafana asks for the viewer's.
+MIDNIGHT = 1_700_006_400
+SIZE = 400 * GIB
+KINDS = ((), ("total",), ("used",), ("total", "used"))
+# Free space in GiB at each of the four readings, all under the alert's line.
+FREE = (70, 60, 50, 40)
 
 
-class DailyMinimumFreeSpace(unittest.TestCase):
-    """Each bar is the least free space read in its day, and a day with no reading has none."""
+def write(store, cases, times, computer):
+    """One series pair per case: at times[i], the figures that case has there."""
+    lines = []
+    for number, case in enumerate(cases):
+        labels = {"computer": computer(number), "computer_id": str(number)}
+        for name in ("total", "used"):
+            points = [(t, SIZE if name == "total" else SIZE - free * GIB)
+                      for t, kind, free in zip(times, case, FREE) if name in kind]
+            if points:
+                lines.append(json.dumps({"metric": {"__name__": f"infinitary_computer_disk_{name}_bytes", **labels},
+                                         "values": [v for _, v in points],
+                                         "timestamps": [t * 1000 for t, _ in points]}))
+    urllib.request.urlopen(f"{store.url}/api/v1/import", "\n".join(lines).encode(), timeout=60)
+    urllib.request.urlopen(f"{store.url}/internal/force_flush", timeout=30)
 
-    def test_the_lowest_reading_of_each_day_and_nothing_for_a_missing_day(self):
-        store = VictoriaMetrics(self.addCleanup)
+
+class MissingReadings(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.store = VictoriaMetrics(cls.addClassCleanup)
+        cls.cases = list(itertools.product(KINDS, repeat=4))
+
+    def test_a_days_bar_holds_only_pairs_read_in_that_day(self):
+        # Two readings each side of the midnight between two days, as close as 30 seconds to it.
+        times = [MIDNIGHT + offset for offset in (-90, -30, 30, 90)]
+        write(self.store, self.cases, times, lambda n: f"day-{n}")
         (panel,) = [p for p in json.loads(DASHBOARD.read_text())["panels"]
                     if p["title"] == "Daily minimum free space"]
-        # A midnight. Readings every minute for an hour around noon of the first and third day.
-        start = 1_700_006_400
-        free = {"windows-dev": {0: [150, 90, 120], 2: [130, 79, 200]}, "firstmate": {0: [50], 2: [60]}}
-        lines = []
-        for computer, days in free.items():
-            for day, levels in days.items():
-                for minute in range(60):
-                    when = start + day * DAY + DAY // 2 + minute * 60
-                    level = levels[minute * len(levels) // 60]
-                    for name, value in (("total", 400 * GIB), ("used", (400 - level) * GIB)):
-                        lines.append(json.dumps({
-                            "metric": {"__name__": f"infinitary_computer_disk_{name}_bytes",
-                                       "computer": computer, "computer_id": computer},
-                            "values": [value], "timestamps": [when * 1000]}))
-        urllib.request.urlopen(f"{store.url}/api/v1/import", "\n".join(lines).encode(), timeout=60)
-        urllib.request.urlopen(f"{store.url}/internal/force_flush", timeout=30)
+        # Grafana's daily points: the midnights around the two days and the ones beyond them.
+        result = self.store.get("/api/v1/query_range", query=panel["targets"][0]["expr"].replace("$computer", "day-.*"),
+                                start=MIDNIGHT - 2 * DAY, end=MIDNIGHT + DAY, step=DAY)
+        found = {(s["metric"]["computer"], int(t)): float(v) / GIB for s in result for t, v in s["values"]}
+        expected = {}
+        for number, case in enumerate(self.cases):
+            for time, kind, free in zip(times, case, FREE):
+                if len(kind) == 2:
+                    # A point covers the day that starts at it.
+                    key = (f"day-{number}", MIDNIGHT - DAY if time <= MIDNIGHT else MIDNIGHT)
+                    expected[key] = min(expected.get(key, free), free)
+        self.assertEqual(found, expected)
 
-        result = store.get("/api/v1/query_range", query=panel["targets"][0]["expr"].replace("$computer", ".*"),
-                           start=start + DAY, end=start + 3 * DAY, step=DAY)
-        found = {s["metric"]["computer"]: {(int(t) - start) // DAY: float(v) / GIB for t, v in s["values"]}
-                 for s in result}
-        # The point at a midnight covers the day before it.
-        self.assertEqual(found, {"windows-dev": {1: 90, 3: 79}, "firstmate": {1: 50, 3: 60}})
+    def test_the_alert_sees_only_a_pair_read_together_in_the_last_90_seconds(self):
+        now = MIDNIGHT + 10 * DAY
+        times = [now - age for age in (180, 120, 60, 0)]
+        write(self.store, self.cases, times, lambda n: "windows-dev")
+        rule = RULE.read_text()
+        expr = " ".join(line.strip() for line in re.search(r"expr: >-\n(.*?)\n\s+for:", rule, re.S)[1].splitlines())
+        # The last of the readings, and moments after it as they stop.
+        for later in (0, 29, 31, 60, 120, 299):
+            with self.subTest(seconds_after=later):
+                at = now + later
+                # step is what vmalert sends with each rule query.
+                result = self.store.get("/api/v1/query", query=expr, time=at, step="5m")
+                found = {int(s["metric"]["computer_id"]): float(s["value"][1]) / GIB for s in result}
+                expected = {}
+                for number, case in enumerate(self.cases):
+                    last = {}
+                    for time, kind, free in zip(times, case, FREE):
+                        for name in kind:
+                            if at - time < 90:
+                                last[name] = (time, free)
+                    if len(last) == 2 and last["total"][0] == last["used"][0]:
+                        expected[number] = last["used"][1]
+                self.assertEqual(found, expected)
 
 
 if __name__ == "__main__":

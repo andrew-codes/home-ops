@@ -1,7 +1,9 @@
 # Free space on windows-dev's C: drive, from the readings the Infinitary computers dashboard
 # already has (resources/firstmate-vm, files/infinitary-computers): startup disk total minus used.
-# The sender leaves out what Infinitary does not know, such as while windows-dev is off, so a
-# missing reading is no value here: it neither starts the alert nor counts toward its wait.
+# The sender leaves out what Infinitary does not know, such as while windows-dev is off. A
+# missing reading is no value here: the rule reads only a total and a used figure that were read
+# together in the last 90 seconds. Without that window vmalert carries a reading forward for
+# 5 minutes, which could finish the wait after the readings stopped.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMRule
 metadata:
@@ -17,14 +19,16 @@ spec:
         # and sending it again every night.
         - alert: WindowsDevDiskSpaceLow
           expr: >-
-            infinitary_computer_disk_total_bytes{computer="windows-dev"}
-            - infinitary_computer_disk_used_bytes{computer="windows-dev"}
+            ((last_over_time(infinitary_computer_disk_total_bytes{computer="windows-dev"}[90s])
+              - last_over_time(infinitary_computer_disk_used_bytes{computer="windows-dev"}[90s]))
+            and (tlast_over_time(infinitary_computer_disk_total_bytes{computer="windows-dev"}[90s])
+              == tlast_over_time(infinitary_computer_disk_used_bytes{computer="windows-dev"}[90s])))
             < 100 * 1024 * 1024 * 1024
           for: 1h
           keep_firing_for: 1h
           labels:
             severity: warning
           annotations:
-            summary: "windows-dev has under 100 GiB free on C: - check what holds the space"
-            description: "windows-dev's C: drive has {{ $value | humanize1024 }}B free and has been under 100 GiB for an hour. Check what holds the space. If it is below 80 GiB on two days in one week, ask home-ops to check a 100 GiB expansion of the disk; the Daily minimum free space panel shows each day's lowest."
+            summary: "windows-dev last read under 100 GiB free on C: - check what holds the space"
+            description: "When last read low, windows-dev's C: drive had {{ $value | humanize1024 }}B free, after staying under 100 GiB for an hour. Check what holds the space. If it reads below 80 GiB on two days in one week, ask home-ops to check a 100 GiB expansion of the disk; the Daily minimum free space panel shows each day's lowest."
             dashboard_url: https://grafana.smith-simms.family/d/infinitary-computers/infinitary-computers
