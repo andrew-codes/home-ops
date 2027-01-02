@@ -372,8 +372,8 @@ sending trims ([`trim.ps1`](src/deployment/files/trim.ps1)):
   task's schedule as it found it.
 
 The cost: space Windows frees stays allocated in `pve-next`'s thin pool, and the drive is not told it is free, until
-a planned trim. It cannot fill the pool: `local-lvm` holds 1,836 GB and the three VM disks on it total 1,220 GiB when
-full (measured Dec 27, 2026). Neither `pve-next` nor the VM's disk settings change: `discard` stays on the disk.
+a planned trim. The VM disks can fill the thin pool as guests write more data. `PVELocalLVMHigh` warns as the pool
+fills. Neither `pve-next` nor the VM's disk settings change: `discard` stays on the disk.
 
 To apply only this, and to check it, from Andrew's MacBook Pro. The first lines send 1Password a signing request
 with the guest's public key, so its approval prompt appears before `ssh` needs the key. Neither command runs unless
