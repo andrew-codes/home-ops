@@ -355,7 +355,7 @@ The `windows-dev-disk` VMRule in `deployments/production/alerting/windows-dev-di
 | `WindowsDevDiskSpaceLow` | warning  | C: on windows-dev has had under 100 GiB free for over 1 hour |
 
 - **What to do.** Check what holds the space. If it reads below 80 GiB on two days in one week, ask home-ops to check a 100 GiB expansion.
-- **A missing reading is not a reading.** The rule reads only a size and a used figure read together in the last 90 seconds. While windows-dev is off, the alert does not start, and one missed reading starts its 1 hour wait again.
+- **A missing reading is not a reading.** The rule reads only a size and a used figure read together in the last 90 seconds. While windows-dev is off, the alert does not start. Its 1 hour wait starts again when an evaluation finds no low pair that fresh, so a skipped report does not always restart it.
 - **A firing alert holds for 1 hour** after the last low reading, also when the space came back or the readings stopped. Its text therefore says what was last read.
 - **It finds the computer by name.** Renaming windows-dev in Infinitary silences the rule until its selector is changed.
 - **Unit tests.** `apps/alerting/tests/windows-dev-disk-rules.test.yaml`, run by `apps/alerting/scripts/test-rules.sh`.

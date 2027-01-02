@@ -64,10 +64,13 @@ class MissingReadings(unittest.TestCase):
     def test_a_days_bar_holds_only_pairs_read_in_that_new_york_day(self):
         (panel,) = [p for p in json.loads(DASHBOARD.read_text())["panels"]
                     if p["title"] == "Daily minimum free space"]
-        # Only an hourly step reaches every New York midnight. maxDataPoints keeps Grafana from widening
-        # it for any range within the store's two years.
+        # Only an hourly step reaches every New York midnight. Up to a year, the longest absolute range
+        # the panel says it shows, neither maxDataPoints nor Grafana's own limit of 11000 points widens it.
         self.assertEqual(panel["interval"], "1h")
-        self.assertLessEqual(730 * DAY / panel["maxDataPoints"], HOUR)
+        self.assertLessEqual(365 * DAY / min(panel["maxDataPoints"], 11000), HOUR)
+        # The store refuses a query over the cluster's limits, so a year must be within them.
+        self.store.get("/api/v1/query_range", query=panel["targets"][0]["expr"].replace("$computer", ".*"),
+                       start=MIDNIGHTS[-1] - 365 * DAY, end=MIDNIGHTS[-1], step=HOUR)
         for number_of_midnight, midnight in enumerate(MIDNIGHTS):
             # Readings as close as a millisecond before the midnight and on it. The last two are as
             # close as the sender can make them, and the earlier one is the lower.

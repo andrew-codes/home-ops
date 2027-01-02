@@ -1331,7 +1331,7 @@
     {
       "type": "timeseries",
       "title": "Daily minimum free space",
-      "description": "The least free space read on each computer's startup disk in each New York calendar day, over the last 30 days. An absolute time range shows the days whose midnight is in it instead. A bar starts at its day's midnight, and today's is the lowest so far. A day with no reading has no bar. The lines are at 100 GiB, where windows-dev warns, and 80 GiB.",
+      "description": "The least free space read on each computer's startup disk in each New York calendar day, over the last 30 days. An absolute time range of up to a year shows the days whose midnight is in it instead; a longer one may be refused. A bar starts at its day's midnight, and today's is the lowest so far. A day with no reading has no bar. The lines are at 100 GiB, where windows-dev warns, and 80 GiB.",
       "gridPos": {
         "h": 8,
         "w": 24,
